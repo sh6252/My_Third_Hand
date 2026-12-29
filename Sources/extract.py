@@ -176,8 +176,20 @@ def text_rows(page):
     return rows
 
 
+def heading_title(row):
+    """מרכיב את נוסח הכותרת מהמילים שבשורה, מימין לשמאל."""
+    title, edge = "", None
+    for s in sorted(row, key=lambda s: -s["bbox"][2]):
+        if edge is not None and edge - s["bbox"][2] > 1.5:       # רווח אמיתי בין מילים
+            title += " "
+        title += s["text"]
+        edge = s["bbox"][0]
+    title = re.sub(r"(?<=[א-ת])(?=[A-Za-z])", " ", re.sub(r"\s+", " ", title)).strip(" ,.:*")
+    return re.sub(r"^([והבכלמש]) (?=[א-ת]{2})", r"\1", title)     # "ה מיקסר" -> "המיקסר"
+
+
 def find_headings(page):
-    """מחזיר (גובה עליון, גובה תחתון) לכל כותרת: שורה גדולה ומודגשת משאר העמוד.
+    """מחזיר (גובה עליון, גובה תחתון, גודל, נוסח) לכל כותרת: שורה גדולה ומודגשת משאר העמוד.
 
     גודל האותיות אמין גם כשהטקסט עצמו משובש. בחוברת סרוקה אין מידע כזה, והרשימה ריקה.
     """
@@ -196,14 +208,15 @@ def find_headings(page):
         bold = any("bold" in s["font"].lower() for s in row)
         if (smallest >= body + 0.9 and (bold or smallest >= body + 2.5)
                 and len(re.findall("[א-ת]", text)) >= 3 and len(text) < 80):
-            found.append((min(s["bbox"][1] for s in row), max(s["bbox"][3] for s in row)))
+            found.append((min(s["bbox"][1] for s in row), max(s["bbox"][3] for s in row),
+                          smallest, heading_title(row)))
     return found
 
 
 def sections(page):
     """מחלק את העמוד למלבנים, אחד לכל נושא. כותרות צמודות נשארות יחד."""
     cuts, previous = [0], None
-    for top, bottom in find_headings(page):
+    for top, bottom, _, _ in find_headings(page):
         if previous is None or top - previous > 22:
             cuts.append(top - 2)
         previous = bottom
@@ -213,20 +226,52 @@ def sections(page):
 
 def join_short(pieces):
     """קטע קצר מדי (למשל כותרת לבדה) מצטרף לקטע שאחריו, ולא נמחק."""
-    joined, waiting = [], ""
-    for piece in filter(None, pieces):
-        piece = f"{waiting}\n{piece}" if waiting else piece
-        waiting = ""
-        if len(piece) < MIN_CHUNK:
-            waiting = piece
+    joined, waiting = [], None
+    for top, text in pieces:
+        if not text:
+            continue
+        if waiting:
+            top, text = waiting[0], f"{waiting[1]}\n{text}"
+            waiting = None
+        if len(text) < MIN_CHUNK:
+            waiting = (top, text)
         else:
-            joined.append(piece)
+            joined.append((top, text))
     if waiting:
         if joined:
-            joined[-1] += "\n" + waiting
+            joined[-1] = (joined[-1][0], f"{joined[-1][1]}\n{waiting[1]}")
         else:
             joined.append(waiting)
     return joined
+
+
+# ---------- פרקים ----------
+def find_chapters(doc, numbers):
+    """מחזיר (עמוד, גובה, שם) לכל פרק, לפי סדר העמודים המודפס.
+
+    כותרת של פרק: בגודל הגדול ביותר שחוזר בכמה עמודים, או גדולה ממנו.
+    """
+    headings = [(number, *h) for number, page in zip(numbers, doc) for h in find_headings(page)]
+    pages_of = {}
+    for number, _, _, size, _ in headings:
+        pages_of.setdefault(round(size, 1), set()).add(number)
+    common = [size for size, pages in pages_of.items() if len(pages) >= max(2, 0.1 * len(doc))]
+    if not common:
+        return []
+    return sorted((number, top, title) for number, top, _, size, title in headings
+                  if size >= max(common) - 0.3)
+
+
+def first_row_top(page, box_top):
+    """הגובה של שורת הטקסט הראשונה מתחת לגובה נתון."""
+    tops = [min(s["bbox"][1] for s in row) for row in text_rows(page)]
+    return min((t for t in tops if t >= box_top), default=box_top)
+
+
+def chapter_at(chapters, number, top):
+    """הפרק האחרון שהתחיל עד המקום הזה בחוברת."""
+    started = [title for n, y, title in chapters if (n, y) <= (number, top)]
+    return started[-1] if started else ""
 
 
 # ---------- טבלאות ----------
@@ -246,17 +291,18 @@ def find_table(page):
 
 
 def page_chunks(page, read, repeated):
+    """מחזיר (גובה, טקסט) לכל קטע בעמוד."""
     grid = find_table(page)
     if not grid:
         boxes = sections(page)
         texts = [read(box) for box in boxes] if len(boxes) > 1 else [read()]
         # תקלות שמסומנות בכותרת "בעיה" הופכות לקטעים נפרדים
-        return join_short([piece for text in texts for piece in
+        return join_short([(box[1], piece) for box, text in zip(boxes, texts) for piece in
                            re.split(r"\n(?=בעיה[^א-ת\n]*\n)", clean(text, repeated))])
 
     top, bottom = grid[0][0][1], max(row[0][3] for row in grid)
     width, height = page.rect.width, page.rect.height
-    outside = [clean(read((0, y0, width, y1)), repeated)      # טקסט מעל ומתחת לטבלה
+    outside = [(y0, clean(read((0, y0, width, y1)), repeated))      # טקסט מעל ומתחת לטבלה
                for y0, y1 in ((0, top), (bottom, height)) if y1 - y0 > 10]
 
     cells = [[clean(read(box), set()).replace("\n", " ") for box in row] for row in grid]
@@ -264,11 +310,11 @@ def page_chunks(page, read, repeated):
     # תאים מאוחדים גורמים לאותו טקסט ארוך לחזור בכמה שורות. אז הטבלה לא אמינה
     long_cells = [c[:80] for row in body for c in row if len(c) > 80]
     if len(long_cells) != len(set(long_cells)) or any(len(h) > 60 for h in header):
-        return [clean(read(), repeated)]
+        return [(0, clean(read(), repeated))]
     rows = []
-    for row in body:
+    for boxes, row in zip(grid[1:], body):
         if sum(bool(c) for c in row) >= 2:
-            rows.append("\n".join(f"{h}: {c}" for h, c in zip(header, row) if c))
+            rows.append((boxes[0][1], "\n".join(f"{h}: {c}" for h, c in zip(header, row) if c)))
     return outside + rows
 
 
@@ -296,23 +342,29 @@ def main():
         repeated = repeated_edge_lines(pages)
         numbers = printed_numbers(pages)
 
-        chunks = []
+        found = []                           # (מספר עמוד, גובה בעמוד, טקסט)
         for n, page in enumerate(doc, 1):
             read = reader(n)
             cached = lambda box=None, n=n, read=read: full[n - 1] if box is None else read(box)
-            for text in page_chunks(page, cached, repeated):
+            for top, text in page_chunks(page, cached, repeated):
                 if len(text) >= MIN_CHUNK:
-                    chunks.append({"device": args.device, "model": args.model,
-                                   "page": numbers[n - 1], "text": text})
+                    found.append((numbers[n - 1], first_row_top(page, top), text))
 
-    chunks.sort(key=lambda c: c["page"])
+        # פרק שהעמוד שלו ריק (כמו "תזכירים") לא נמשך לעמודים שאחריו
+        full_pages = {number for number, _, _ in found}
+        chapters = [(n, top, title if n in full_pages else "")
+                    for n, top, title in find_chapters(doc, numbers)]
+
+    chunks = [{"device": args.device, "model": args.model,
+               "chapter": chapter_at(chapters, number, top), "page": number, "text": text}
+              for number, top, text in sorted(found, key=lambda f: f[0])]
     name = f"chunks_{Path(args.pdf).stem}"
     with open(name + ".jsonl", "w", encoding="utf-8") as out:
         for c in chunks:
             out.write(json.dumps(c, ensure_ascii=False) + "\n")
     with open(name + ".txt", "w", encoding="utf-8") as out:
         for i, c in enumerate(chunks, 1):
-            out.write(f"===== קטע {i} | עמוד {c['page']} =====\n{c['text']}\n\n")
+            out.write(f"===== קטע {i} | עמוד {c['page']} | {c['chapter'] or 'ללא פרק'} =====\n{c['text']}\n\n")
     print(f"נשמרו {len(chunks)} קטעים ב-{name}.txt")
 
 
