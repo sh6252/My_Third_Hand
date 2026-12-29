@@ -10,12 +10,14 @@ import re
 import subprocess
 from collections import Counter
 from pathlib import Path
+from statistics import median
 
 import pymupdf
 
 JUNK = [r"\b\d{4}-\d{2}-\d{2}\b", r"\b\d{1,2}:\d{2}:\d{2}\b",
              r"^Untitled-\d+.*"]                      # שם קובץ של תוכנת העימוד
 MIN_CHUNK = 30                                    # קטע קצר מזה לא עומד בפני עצמו
+SHORT_ROW = 100                                   # שורות טבלה קצרות מזה מתאחדות לקטע אחד
 OCR_DPI = 300
 OCR_MIN_CONFIDENCE = 30                           # מתחת לזה נשמרות רק מילים שנראות אמיתיות
 
@@ -290,6 +292,42 @@ def find_table(page):
     return grid if len(grid) >= 2 else []
 
 
+def column_names(header_boxes, header, boxes):
+    """מתאים לכל תא את הכותרת שמעליו, גם כשכותרת אחת משותפת לכמה עמודות."""
+    names = []
+    for x0, _, x1, _ in boxes:
+        middle = (x0 + x1) / 2
+        names.append(next((name for box, name in zip(header_boxes, header)
+                           if box[0] <= middle <= box[2]), ""))
+    return names
+
+
+def table_chunks(rows, outside):
+    """שורה ארוכה היא קטע בפני עצמו. טבלה של שורות קצרות מתאחדת עם הטקסט שסביבה."""
+    lines = [(top, [f"{name}: {cell}" if name else cell for name, cell in row]) for top, row in rows]
+    lengths = [sum(len(cell) for _, cell in row) for _, row in rows]
+    if len(rows) < 2 or median(lengths) >= SHORT_ROW:
+        return outside + [(top, "\n".join(cells)) for top, cells in lines]
+
+    first = rows[0][0]
+    above = [part for part in outside if part[0] < first]
+    below = [part for part in outside if part[0] >= first]
+    table = [", ".join(cells) for _, cells in lines]
+    joined = [text for _, text in above] + table
+    if below and len(below[0][1]) < SHORT_ROW:           # הערה קצרה, כמו יחידת המידה
+        joined.append(below.pop(0)[1])
+    return [(above[0][0] if above else first, "\n".join(filter(None, joined)))] + below
+
+
+def drop_foreign(found):
+    """בחוברת שרובה בעברית, מוציא קטעים בשפה אחרת שאין בהם אף אות בעברית."""
+    letters = lambda text: sum(ch.isalpha() for ch in text)
+    hebrew = lambda text: len(re.findall("[א-ת]", text))
+    if sum(hebrew(f[2]) for f in found) < 0.5 * sum(letters(f[2]) for f in found):
+        return found
+    return [f for f in found if hebrew(f[2]) or letters(f[2]) < 20]
+
+
 def page_chunks(page, read, repeated):
     """מחזיר (גובה, טקסט) לכל קטע בעמוד."""
     grid = find_table(page)
@@ -314,8 +352,9 @@ def page_chunks(page, read, repeated):
     rows = []
     for boxes, row in zip(grid[1:], body):
         if sum(bool(c) for c in row) >= 2:
-            rows.append((boxes[0][1], "\n".join(f"{h}: {c}" for h, c in zip(header, row) if c)))
-    return outside + rows
+            names = column_names(grid[0], header, boxes)
+            rows.append((boxes[0][1], [(name, cell) for name, cell in zip(names, row) if cell]))
+    return table_chunks(rows, outside)
 
 
 def main():
@@ -350,6 +389,7 @@ def main():
                 if len(text) >= MIN_CHUNK:
                     found.append((numbers[n - 1], first_row_top(page, top), text))
 
+        found = drop_foreign(found)
         # פרק שהעמוד שלו ריק (כמו "תזכירים") לא נמשך לעמודים שאחריו
         full_pages = {number for number, _, _ in found}
         chapters = [(n, top, title if n in full_pages else "")
