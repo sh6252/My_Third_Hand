@@ -15,6 +15,9 @@ import pymupdf
 
 JUNK = [r"\b\d{4}-\d{2}-\d{2}\b", r"\b\d{1,2}:\d{2}:\d{2}\b",
              r"^Untitled-\d+.*"]                      # שם קובץ של תוכנת העימוד
+MIN_CHUNK = 30                                    # קטע קצר מזה לא עומד בפני עצמו
+OCR_DPI = 300
+OCR_MIN_CONFIDENCE = 30                           # מילה שהזיהוי שלה פחות בטוח נזרקת
 
 
 # ---------- קריאה ----------
@@ -28,12 +31,45 @@ def pdf_text(path, number, box=None):
     return re.sub("[\u200e\u200f\u202a-\u202e\f]", "", out)
 
 
-def ocr_text(page, box=None):
-    """זיהוי תמונה (OCR), לחוברות שהטקסט בהן משובש או סרוק."""
+def ocr_lines(page):
+    """זיהוי תמונה (OCR), לחוברות שהטקסט בהן משובש או סרוק.
+
+    מחזיר שורות של מילים, ולכל מילה המיקום שלה בעמוד: (x0, y0, x1, y1, טקסט).
+    """
     import pytesseract
     from PIL import Image
-    png = page.get_pixmap(dpi=300, clip=box).tobytes("png")
-    text = pytesseract.image_to_string(Image.open(io.BytesIO(png)), lang="heb+eng", config="--psm 4")
+    png = page.get_pixmap(dpi=OCR_DPI).tobytes("png")
+    data = pytesseract.image_to_data(Image.open(io.BytesIO(png)), lang="heb+eng", config="--psm 4",
+                                     output_type=pytesseract.Output.DICT)
+    scale = 72 / OCR_DPI                     # מפיקסלים ליחידות של ה-PDF
+    lines = {}
+    for i, word in enumerate(data["text"]):
+        if word.strip() and float(data["conf"][i]) >= OCR_MIN_CONFIDENCE:
+            x, y = data["left"][i] * scale, data["top"][i] * scale
+            w, h = data["width"][i] * scale, data["height"][i] * scale
+            key = (data["block_num"][i], data["par_num"][i], data["line_num"][i])
+            lines.setdefault(key, []).append((x, y, x + w, y + h, word))
+    return list(lines.values())
+
+
+def ocr_text(lines, box=None):
+    """מסדר את המילים לפי המיקום: משורה לשורה, ובכל שורה מימין לשמאל."""
+    parts = []
+    for words in lines:
+        if box:                              # רק מילים שהמרכז שלהן בתוך המלבן
+            words = [w for w in words if box[0] <= (w[0] + w[2]) / 2 < box[2]
+                     and box[1] <= (w[1] + w[3]) / 2 < box[3]]
+        if words:
+            middles = sorted((w[1] + w[3]) / 2 for w in words)
+            parts.append((middles[len(middles) // 2], max(w[2] for w in words),
+                          " ".join(w[4] for w in words)))
+    rows = []
+    for part in sorted(parts):
+        if rows and part[0] - rows[-1][0][0] < 5:        # אותו גובה: אותה שורה
+            rows[-1].append(part)
+        else:
+            rows.append([part])
+    text = "\n".join(" ".join(p[2] for p in sorted(row, key=lambda p: -p[1])) for row in rows)
     return re.sub("[\u200e\u200f\u202a-\u202e\f]", "", text)
 
 
@@ -46,7 +82,7 @@ def needs_ocr(path, doc):
     sample = sorted(range(len(doc)), key=lambda n: -sum(c.isdigit() for c in layers[n]))[:3]
     found = total = 0
     for n in sample:
-        seen = Counter(re.findall(r"\d{2,}|\d\.\d+", ocr_text(doc[n])))
+        seen = Counter(re.findall(r"\d{2,}|\d\.\d+", ocr_text(ocr_lines(doc[n]))))
         layer = Counter(re.findall(r"\d{2,}|\d\.\d+", layers[n]))
         found += sum((seen & layer).values())
         total += sum(seen.values())
@@ -102,6 +138,74 @@ def printed_numbers(pages):
     return list(range(1, len(pages) + 1))    # לא נמצא: מספר העמוד בקובץ
 
 
+# ---------- כותרות ----------
+def text_rows(page):
+    """שורות העמוד עם פרטי הגופן. טקסט מאונך (לשוניות בשוליים) לא נכלל."""
+    spans = [s for block in page.get_text("dict")["blocks"] for line in block.get("lines", [])
+             if abs(line["dir"][0]) > 0.9 for s in line["spans"] if s["text"].strip()]
+    middle = lambda s: (s["bbox"][1] + s["bbox"][3]) / 2
+    rows = []
+    for s in sorted(spans, key=middle):
+        if rows and abs(middle(s) - middle(rows[-1][0])) < 4:
+            rows[-1].append(s)
+        else:
+            rows.append([s])
+    return rows
+
+
+def find_headings(page):
+    """מחזיר (גובה עליון, גובה תחתון) לכל כותרת: שורה גדולה ומודגשת משאר העמוד.
+
+    גודל האותיות אמין גם כשהטקסט עצמו משובש. בחוברת סרוקה אין מידע כזה, והרשימה ריקה.
+    """
+    rows = text_rows(page)
+    sizes = Counter()
+    for row in rows:
+        for s in row:
+            sizes[round(s["size"])] += len(s["text"].strip())
+    if not sizes:
+        return []
+    body = sizes.most_common(1)[0][0]        # הגודל הנפוץ בעמוד: טקסט רגיל
+    found = []
+    for row in rows:
+        text = " ".join(s["text"].strip() for s in row)
+        smallest = min(s["size"] for s in row)
+        bold = any("bold" in s["font"].lower() for s in row)
+        if (smallest >= body + 0.9 and (bold or smallest >= body + 2.5)
+                and len(re.findall("[א-ת]", text)) >= 3 and len(text) < 80):
+            found.append((min(s["bbox"][1] for s in row), max(s["bbox"][3] for s in row)))
+    return found
+
+
+def sections(page):
+    """מחלק את העמוד למלבנים, אחד לכל נושא. כותרות צמודות נשארות יחד."""
+    cuts, previous = [0], None
+    for top, bottom in find_headings(page):
+        if previous is None or top - previous > 22:
+            cuts.append(top - 2)
+        previous = bottom
+    cuts.append(page.rect.height)
+    return [(0, a, page.rect.width, b) for a, b in zip(cuts, cuts[1:])]
+
+
+def join_short(pieces):
+    """קטע קצר מדי (למשל כותרת לבדה) מצטרף לקטע שאחריו, ולא נמחק."""
+    joined, waiting = [], ""
+    for piece in filter(None, pieces):
+        piece = f"{waiting}\n{piece}" if waiting else piece
+        waiting = ""
+        if len(piece) < MIN_CHUNK:
+            waiting = piece
+        else:
+            joined.append(piece)
+    if waiting:
+        if joined:
+            joined[-1] += "\n" + waiting
+        else:
+            joined.append(waiting)
+    return joined
+
+
 # ---------- טבלאות ----------
 def find_table(page):
     """מחזיר את שורות הטבלה לפי הקווים המצוירים: לכל שורה, תאים מימין לשמאל."""
@@ -121,9 +225,11 @@ def find_table(page):
 def page_chunks(page, read, repeated):
     grid = find_table(page)
     if not grid:
-        text = clean(read(), repeated)
+        boxes = sections(page)
+        texts = [read(box) for box in boxes] if len(boxes) > 1 else [read()]
         # תקלות שמסומנות בכותרת "בעיה" הופכות לקטעים נפרדים
-        return re.split(r"\n(?=בעיה[^א-ת\n]*\n)", text)
+        return join_short([piece for text in texts for piece in
+                           re.split(r"\n(?=בעיה[^א-ת\n]*\n)", clean(text, repeated))])
 
     top, bottom = grid[0][0][1], max(row[0][3] for row in grid)
     width, height = page.rect.width, page.rect.height
@@ -154,9 +260,12 @@ def main():
         use_ocr = needs_ocr(args.pdf, doc)
         print("קוראים בעזרת זיהוי תמונה" if use_ocr else "קוראים את הטקסט ישירות")
 
+        # כל עמוד עובר זיהוי פעם אחת, והחלוקה למלבנים נעשית לפי מיקום המילים
+        scanned = [ocr_lines(page) for page in doc] if use_ocr else []
+
         def reader(number):
             if use_ocr:
-                return lambda box=None: ocr_text(doc[number - 1], box)
+                return lambda box=None: ocr_text(scanned[number - 1], box)
             return lambda box=None: pdf_text(args.pdf, number, box)
 
         full = [reader(n)() for n in range(1, len(doc) + 1)]
@@ -169,7 +278,7 @@ def main():
             read = reader(n)
             cached = lambda box=None, n=n, read=read: full[n - 1] if box is None else read(box)
             for text in page_chunks(page, cached, repeated):
-                if len(text) >= 30:
+                if len(text) >= MIN_CHUNK:
                     chunks.append({"device": args.device, "model": args.model,
                                    "page": numbers[n - 1], "text": text})
 
