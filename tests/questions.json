@@ -1,0 +1,20 @@
+[
+  {"id": 1, "question": "המקרר לא מייצר קרח, מה לבדוק?", "device": "מקרר",
+   "expected": [{"page": 32, "contains": "לא מייצר קרח"}]},
+  {"id": 2, "question": "יש ריח רע במקרר, איך מטפלים ומנקים?", "device": "מקרר",
+   "expected": [{"page": 33, "contains": "עולה ריח רע"}, {"page": 31, "contains": "לנקות את חלקו"}]},
+  {"id": 3, "question": "יוצא ריח שרוף מהמיקסר, למה?", "device": "מיקסר",
+   "expected": []},
+  {"id": 4, "question": "המקרר עושה קולות תקתוק, זה תקין?", "device": "מקרר",
+   "expected": [{"page": 32, "contains": "תקתוק"}]},
+  {"id": 5, "question": "לא יוצאים מים מהמתקן, מה לבדוק?", "device": "מקרר",
+   "expected": [{"page": 32, "contains": "מתקן המים אינו פועל"}]},
+  {"id": 6, "question": "למה מצטבר כפור בתוך המקרר?", "device": "מקרר",
+   "expected": [{"page": 33, "contains": "כפור מצטבר"}]},
+  {"id": 7, "question": "המיקסר נעצר באמצע הלישה", "device": "מיקסר",
+   "expected": [{"page": 7, "contains": "עומס יתר"}]},
+  {"id": 8, "question": "המטרף מקיש בתחתית הקערה", "device": "מיקסר",
+   "expected": [{"page": 6, "contains": "מקישים על תחתית"}]},
+  {"id": 9, "question": "כמה קמח מותר לבצק שמרים קשה?", "device": "מיקסר",
+   "expected": [{"page": 6, "contains": "קיבולות מירביות"}]}
+]
