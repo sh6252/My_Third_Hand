@@ -17,7 +17,7 @@ JUNK = [r"\b\d{4}-\d{2}-\d{2}\b", r"\b\d{1,2}:\d{2}:\d{2}\b",
              r"^Untitled-\d+.*"]                      # שם קובץ של תוכנת העימוד
 MIN_CHUNK = 30                                    # קטע קצר מזה לא עומד בפני עצמו
 OCR_DPI = 300
-OCR_MIN_CONFIDENCE = 30                           # מילה שהזיהוי שלה פחות בטוח נזרקת
+OCR_MIN_CONFIDENCE = 30                           # מתחת לזה נשמרות רק מילים שנראות אמיתיות
 
 
 # ---------- קריאה ----------
@@ -29,6 +29,28 @@ def pdf_text(path, number, box=None):
         cmd += ["-x", str(x0), "-y", str(y0), "-W", str(x1 - x0), "-H", str(y1 - y0)]
     out = subprocess.run(cmd + [path, "-"], capture_output=True, encoding="utf-8", check=True).stdout
     return re.sub("[\u200e\u200f\u202a-\u202e\f]", "", out)
+
+
+def is_symbol(word):
+    """סימן בלי אף אות או ספרה."""
+    return not re.search(r"\w", word)
+
+
+def keep_word(word, confidence):
+    """מחליט אם מילה מזיהוי התמונה היא טקסט אמיתי או לכלוך מאיורים ומתבליטים."""
+    if re.fullmatch(r"[|*<>\\@©®°&~\[\]—_•]+=?", word):
+        return False
+    real = len(re.findall("[א-ת]", word)) >= 2 or re.search(r"\d{2}", word)
+    return confidence >= OCR_MIN_CONFIDENCE or bool(real)
+
+
+def trim_symbols(words):
+    """מוריד סימנים מקצות השורה. באמצע הם נשארים, כמו ב"חום = חי" או "2 - 3"."""
+    while words and is_symbol(words[0][4]) and words[0][4] != "₪":
+        words = words[1:]
+    while words and is_symbol(words[-1][4]) and words[-1][4] not in ("%", "₪", "."):
+        words = words[:-1]
+    return words
 
 
 def ocr_lines(page):
@@ -44,12 +66,13 @@ def ocr_lines(page):
     scale = 72 / OCR_DPI                     # מפיקסלים ליחידות של ה-PDF
     lines = {}
     for i, word in enumerate(data["text"]):
-        if word.strip() and float(data["conf"][i]) >= OCR_MIN_CONFIDENCE:
+        word = re.sub("[\u200e\u200f\u202a-\u202e]", "", word).strip()
+        if word and keep_word(word, float(data["conf"][i])):
             x, y = data["left"][i] * scale, data["top"][i] * scale
             w, h = data["width"][i] * scale, data["height"][i] * scale
             key = (data["block_num"][i], data["par_num"][i], data["line_num"][i])
             lines.setdefault(key, []).append((x, y, x + w, y + h, word))
-    return list(lines.values())
+    return [trim_symbols(words) for words in lines.values()]
 
 
 def ocr_text(lines, box=None):
