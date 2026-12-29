@@ -1,0 +1,188 @@
+"""שלב 1: הופך כל חוברת PDF לקטעים. אין כאן שום דבר שמותאם לחוברת מסוימת.
+
+הרצה:  python extract.py manual.pdf --device מקרר --model "Samsung RT58"
+תוצאה: chunks_manual.jsonl (לתוכנה) ו-chunks_manual.txt (לקריאה שלך)
+"""
+import argparse
+import io
+import json
+import re
+import subprocess
+from collections import Counter
+from pathlib import Path
+
+import pymupdf
+
+JUNK = [r"\b\d{4}-\d{2}-\d{2}\b", r"\b\d{1,2}:\d{2}:\d{2}\b",
+             r"^Untitled-\d+.*"]                      # שם קובץ של תוכנת העימוד
+
+
+# ---------- קריאה ----------
+def pdf_text(path, number, box=None):
+    """קורא עמוד, או מלבן בתוכו, משכבת הטקסט של הקובץ."""
+    cmd = ["pdftotext", "-enc", "UTF-8", "-cropbox", "-f", str(number), "-l", str(number)]
+    if box:
+        x0, y0, x1, y1 = (round(v) for v in box)
+        cmd += ["-x", str(x0), "-y", str(y0), "-W", str(x1 - x0), "-H", str(y1 - y0)]
+    out = subprocess.run(cmd + [path, "-"], capture_output=True, encoding="utf-8", check=True).stdout
+    return re.sub("[\u200e\u200f\u202a-\u202e\f]", "", out)
+
+
+def ocr_text(page, box=None):
+    """זיהוי תמונה (OCR), לחוברות שהטקסט בהן משובש או סרוק."""
+    import pytesseract
+    from PIL import Image
+    png = page.get_pixmap(dpi=300, clip=box).tobytes("png")
+    text = pytesseract.image_to_string(Image.open(io.BytesIO(png)), lang="heb+eng", config="--psm 4")
+    return re.sub("[\u200e\u200f\u202a-\u202e\f]", "", text)
+
+
+def needs_ocr(path, doc):
+    """בודק על כמה עמודים אם שכבת הטקסט אמינה, בהשוואה לזיהוי תמונה."""
+    layers = [pdf_text(path, n + 1) for n in range(len(doc))]
+    if sum(len(t.strip()) for t in layers) / len(doc) < 100:     # חוברת סרוקה
+        return True
+    # משווים מספרים בעמודים שיש בהם הכי הרבה ספרות
+    sample = sorted(range(len(doc)), key=lambda n: -sum(c.isdigit() for c in layers[n]))[:3]
+    found = total = 0
+    for n in sample:
+        seen = Counter(re.findall(r"\d{2,}|\d\.\d+", ocr_text(doc[n])))
+        layer = Counter(re.findall(r"\d{2,}|\d\.\d+", layers[n]))
+        found += sum((seen & layer).values())
+        total += sum(seen.values())
+    print(f"התאמת מספרים בין הטקסט לתמונה: {found}/{total}")
+    return total > 0 and found / total < 0.85
+
+
+# ---------- מנגנון הניקוי ----------
+def lines_of(text):
+    return [l.strip() for l in text.splitlines() if l.strip() not in ("", "•")]
+
+
+def shape(line):
+    """שורה בלי המספרים, כדי ש"עמוד 3" ו"עמוד 4" ייחשבו אותה שורה."""
+    return re.sub(r"\d+", "#", line)
+
+
+def repeated_edge_lines(pages):
+    """שורות שחוזרות בראש או בתחתית של הרבה עמודים."""
+    count = Counter()
+    for lines in pages:
+        count.update({shape(l) for l in lines[:2] + lines[-4:]})
+    return {s for s, n in count.items() if n >= max(3, 0.3 * len(pages))}
+
+
+def clean(text, repeated):
+    text = re.sub(r" +([.,])(?=[א-ת])", r"\1 ", text)
+    keep = []
+    for line in lines_of(text):
+        if shape(line) in repeated:
+            continue
+        for pattern in JUNK:
+            line = re.sub(pattern, "", line).strip()
+        if line and not re.fullmatch(r"\d{1,3}", line):          # מספר עמוד בודד
+            keep.append(line)
+    return "\n".join(keep)
+
+
+def printed_numbers(pages):
+    """מחפש את מספר העמוד שמודפס בתחתית. גם בקובץ שהעמודים בו בסדר הפוך."""
+    votes = Counter()
+    for i, lines in enumerate(pages, 1):
+        for line in lines[-6:]:
+            m = re.fullmatch(r"[^\d:\-]{0,8}(\d{1,3})[^\d:\-]{0,8}", line)
+            if m:
+                n = int(m.group(1))
+                votes[(1, n - i)] += 1       # סדר רגיל
+                votes[(-1, n + i)] += 1      # סדר הפוך
+    if votes:
+        (sign, offset), count = votes.most_common(1)[0]
+        if count >= 0.5 * len(pages):
+            return [sign * i + offset for i in range(1, len(pages) + 1)]
+    return list(range(1, len(pages) + 1))    # לא נמצא: מספר העמוד בקובץ
+
+
+# ---------- טבלאות ----------
+def find_table(page):
+    """מחזיר את שורות הטבלה לפי הקווים המצוירים: לכל שורה, תאים מימין לשמאל."""
+    rows = {}
+    for d in page.get_drawings():
+        r = d["rect"]
+        if r.width < 2 and r.height > 12:
+            rows.setdefault((round(r.y0), round(r.y1)), set()).add(round(r.x0))
+    grid = []
+    for (y0, y1), xs in sorted(rows.items()):
+        xs = sorted(xs)
+        if len(xs) >= 3:                     # לפחות שתי עמודות
+            grid.append([(a, y0, b, y1) for a, b in zip(xs, xs[1:])][::-1])
+    return grid if len(grid) >= 2 else []
+
+
+def page_chunks(page, read, repeated):
+    grid = find_table(page)
+    if not grid:
+        text = clean(read(), repeated)
+        # תקלות שמסומנות בכותרת "בעיה" הופכות לקטעים נפרדים
+        return re.split(r"\n(?=בעיה[^א-ת\n]*\n)", text)
+
+    top, bottom = grid[0][0][1], max(row[0][3] for row in grid)
+    width, height = page.rect.width, page.rect.height
+    outside = [clean(read((0, y0, width, y1)), repeated)      # טקסט מעל ומתחת לטבלה
+               for y0, y1 in ((0, top), (bottom, height)) if y1 - y0 > 10]
+
+    cells = [[clean(read(box), set()).replace("\n", " ") for box in row] for row in grid]
+    header, *body = cells                    # השורה הראשונה היא הכותרות
+    # תאים מאוחדים גורמים לאותו טקסט ארוך לחזור בכמה שורות. אז הטבלה לא אמינה
+    long_cells = [c[:80] for row in body for c in row if len(c) > 80]
+    if len(long_cells) != len(set(long_cells)) or any(len(h) > 60 for h in header):
+        return [clean(read(), repeated)]
+    rows = []
+    for row in body:
+        if sum(bool(c) for c in row) >= 2:
+            rows.append("\n".join(f"{h}: {c}" for h, c in zip(header, row) if c))
+    return outside + rows
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("pdf")
+    parser.add_argument("--device", required=True)   # יגיע מטופס ההעלאה
+    parser.add_argument("--model", required=True)
+    args = parser.parse_args()
+
+    with pymupdf.open(args.pdf) as doc:
+        use_ocr = needs_ocr(args.pdf, doc)
+        print("קוראים בעזרת זיהוי תמונה" if use_ocr else "קוראים את הטקסט ישירות")
+
+        def reader(number):
+            if use_ocr:
+                return lambda box=None: ocr_text(doc[number - 1], box)
+            return lambda box=None: pdf_text(args.pdf, number, box)
+
+        full = [reader(n)() for n in range(1, len(doc) + 1)]
+        pages = [lines_of(t) for t in full]
+        repeated = repeated_edge_lines(pages)
+        numbers = printed_numbers(pages)
+
+        chunks = []
+        for n, page in enumerate(doc, 1):
+            read = reader(n)
+            cached = lambda box=None, n=n, read=read: full[n - 1] if box is None else read(box)
+            for text in page_chunks(page, cached, repeated):
+                if len(text) >= 30:
+                    chunks.append({"device": args.device, "model": args.model,
+                                   "page": numbers[n - 1], "text": text})
+
+    chunks.sort(key=lambda c: c["page"])
+    name = f"chunks_{Path(args.pdf).stem}"
+    with open(name + ".jsonl", "w", encoding="utf-8") as out:
+        for c in chunks:
+            out.write(json.dumps(c, ensure_ascii=False) + "\n")
+    with open(name + ".txt", "w", encoding="utf-8") as out:
+        for i, c in enumerate(chunks, 1):
+            out.write(f"===== קטע {i} | עמוד {c['page']} =====\n{c['text']}\n\n")
+    print(f"נשמרו {len(chunks)} קטעים ב-{name}.txt")
+
+
+if __name__ == "__main__":
+    main()
