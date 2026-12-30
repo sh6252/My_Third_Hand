@@ -68,6 +68,7 @@ def main():
     args = parser.parse_args()
 
     questions = json.loads((ROOT / "tests" / "questions.json").read_text(encoding="utf-8"))
+    questions = [q for q in questions if q.get("type") != "clarify"]  # needs a conversation
     vectors = embed(gemini_client(), [as_query(q["question"]) for q in questions])
     with connect() as conn:
         for by_device in (True, False):

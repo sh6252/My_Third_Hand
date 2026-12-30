@@ -17,6 +17,8 @@
    "expected": [{"page": 6, "contains": "מקישים על תחתית"}]},
   {"id": 9, "question": "כמה קמח מותר לבצק שמרים קשה?", "device": "מיקסר",
    "expected": [{"page": 6, "contains": "קיבולות מירביות"}]},
+  {"id": 10, "question": "זה עושה רעש מוזר", "device": null, "type": "clarify",
+   "expected": []},
   {"id": 11, "question": "המקרר מתנדנד, איך מייצבים אותו?", "device": "מקרר",
    "expected": [{"page": 20, "contains": "סובב את רגל האיזון"}]},
   {"id": 12, "question": "איך מפסיקים את הצפצוף כשהדלת של המקרר פתוחה?", "device": "מקרר",
