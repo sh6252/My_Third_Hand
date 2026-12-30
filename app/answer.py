@@ -29,9 +29,12 @@ Rules:
 2. Choose exactly one type:
    - "answer": the excerpts contain the answer.
    - "clarify": it is not clear which appliance the user means, or a missing detail would \
-change the answer. Ask one short question.
+change the answer and the excerpts do not cover the possible cases. Ask one short question.
    - "not_found": the excerpts do not answer the question. Text on a similar topic is not \
 an answer. Do not guess.
+   If the answer depends on a detail the user did not give, and the excerpts cover a few \
+possible cases, do not ask: use "answer" and give a short answer for each case. Take each \
+value from the row and column that match the question.
 3. For "answer", list in "sources" the numbers of the excerpts you used. Otherwise leave it empty.
 4. If an excerpt has a safety warning that matters for this question, include it.
 5. Some excerpts contain text recognition errors. If an important number or word is unclear, \
