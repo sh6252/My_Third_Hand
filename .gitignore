@@ -2,4 +2,5 @@
 Sources/poppler/
 Sources/*.pdf
 Sources/chunks_*
+uploads/
 __pycache__/

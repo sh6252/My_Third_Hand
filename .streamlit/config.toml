@@ -15,6 +15,9 @@ primaryColor = "#30aba4"
 backgroundColor = "#ffffff"
 secondaryBackgroundColor = "#eeeeee"
 textColor = "#333333"
+# Miriam comes with Windows. Other computers use the next font in the list.
+font = "Miriam, 'Miriam Libre', Arial, sans-serif"
+baseFontSize = 17
 
 [theme.sidebar]
 backgroundColor = "#4ccbc0"

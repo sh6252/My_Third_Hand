@@ -10,14 +10,19 @@ from pathlib import Path
 
 import httpx
 import streamlit as st
-from PIL import Image
+from PIL import Image, ImageOps
 
 API_URL = os.environ.get("API_URL", "http://127.0.0.1:8000")
 MAX_QUESTION = 500                       # same limits as the server
 MAX_REPLY = 2000
 MAX_TURNS = 5
 LOGO_FILE = Path(__file__).with_name("Logo.png")
-USER_AVATAR = ":material/person:"
+USER_AVATAR = ":material/person:"       # until a profile picture is uploaded
+# One picture for everybody until there is a login.
+PROFILE_FILE = Path(__file__).resolve().parent.parent / "uploads" / "profile.png"
+MAX_PICTURE_MB = 10
+MAX_PICTURE_PIXELS = 50_000_000
+BAD_PICTURE = "לא ניתן לקרוא את הקובץ הזה. כדאי לבחור תמונת PNG או JPG אחרת."
 TIMEOUT = httpx.Timeout(120, connect=5)
 SERVER_OFF = "השרת לא פועל. כדאי להפעיל אותו ולנסות שוב."
 FAILED = "יש תקלה כרגע, כדאי לנסות שוב מאוחר יותר."
@@ -45,6 +50,24 @@ STYLE = """
     width: calc(100% - 1rem);
 }
 [data-testid="stSidebar"] button[kind="secondary"] { background: #ffffff; border-radius: 12px; }
+
+/* The last buttons stay at the bottom of the panel. */
+[data-testid="stSidebarContent"], [data-testid="stSidebarUserContent"],
+[data-testid="stSidebarUserContent"] > div { display: flex; flex-direction: column; }
+[data-testid="stSidebarUserContent"] { padding-bottom: 1.5rem; }
+[data-testid="stSidebarUserContent"], [data-testid="stSidebarUserContent"] > div,
+[data-testid="stSidebarUserContent"] > div > [data-testid="stVerticalBlock"] { flex: 1 0 auto; }
+[data-testid="stSidebarUserContent"] > div > [data-testid="stVerticalBlock"]
+    > :has(.st-key-panel_bottom) { margin-top: auto; }
+
+[data-testid="stDialog"] [role="dialog"] { direction: rtl; border-radius: 28px; }
+
+/* The upload box has English texts that cannot be changed, so only its button is shown. */
+[data-testid="stFileUploaderDropzoneInstructions"] { display: none; }
+[data-testid="stFileUploaderDropzone"] { justify-content: center; }
+[data-testid="stFileUploaderDropzone"] button { font-size: 0; }
+[data-testid="stFileUploaderDropzone"] button * { display: none; }
+[data-testid="stFileUploaderDropzone"] button::after { content: "בחירת תמונה"; font-size: 1rem; }
 
 [data-testid="stChatInput"] > div { border-radius: 24px; }
 [data-testid="stChatMessage"] { background: transparent; padding: 0.5rem 0; }
@@ -110,6 +133,49 @@ def logo():
     return square.resize((400, 400))
 
 
+def profile_picture():
+    """Return the uploaded picture, or a simple icon when there is none."""
+    try:
+        with Image.open(PROFILE_FILE) as image:
+            return image.copy()
+    except OSError:
+        return USER_AVATAR
+
+
+def save_picture(uploaded):
+    """Save the uploaded picture as a small square. Return False if it cannot be read."""
+    try:
+        with Image.open(uploaded, formats=["PNG", "JPEG"]) as image:
+            if image.width * image.height > MAX_PICTURE_PIXELS:
+                return False
+            image = ImageOps.exif_transpose(image).convert("RGBA")
+        small = ImageOps.fit(image, (256, 256))
+        PROFILE_FILE.parent.mkdir(exist_ok=True)
+        # Replace only when the new file is complete, so a failure keeps the old picture.
+        temporary = PROFILE_FILE.with_suffix(".tmp")
+        small.save(temporary, "PNG")                    # a new file, without camera details
+        temporary.replace(PROFILE_FILE)
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+        return False
+    return True
+
+
+@st.dialog("תמונת פרופיל")
+def picture_dialog():
+    uploaded = st.file_uploader(
+        f"תמונת PNG או JPG, עד {MAX_PICTURE_MB} מגה", type=["png", "jpg", "jpeg"],
+        max_upload_size=MAX_PICTURE_MB)
+    if uploaded:
+        if save_picture(uploaded):
+            st.rerun()                                  # closes the window
+        st.warning(BAD_PICTURE)
+    if PROFILE_FILE.exists():
+        st.image(profile_picture(), width=96)
+        if st.button("הסרת התמונה"):
+            PROFILE_FILE.unlink(missing_ok=True)
+            st.rerun()
+
+
 def show_welcome():
     data = io.BytesIO()
     logo().save(data, "PNG")
@@ -130,7 +196,7 @@ def as_markdown(text):
 
 
 def show(message):
-    avatar = USER_AVATAR if message["role"] == "user" else logo()
+    avatar = profile_picture() if message["role"] == "user" else logo()
     with st.chat_message(message["role"], avatar=avatar):
         if message.get("safety"):
             st.error(message["safety"], icon="⚠️")
@@ -166,7 +232,10 @@ if "chat" not in st.query_params:        # the address keeps the chat's id
 
 with st.sidebar:
     show_devices()
-    st.button("שיחה חדשה", use_container_width=True, on_click=new_chat)
+    with st.container(key="panel_bottom"):
+        if st.button("תמונת פרופיל", use_container_width=True):
+            picture_dialog()
+        st.button("שיחה חדשה", use_container_width=True, on_click=new_chat)
 chat = saved_chat(st.query_params["chat"])
 
 typed = st.chat_input("מה תרצה לשאול?", max_chars=MAX_QUESTION)
