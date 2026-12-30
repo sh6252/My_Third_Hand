@@ -5,3 +5,17 @@ showEmailPrompt = false
 
 [browser]
 gatherUsageStats = false
+
+[client]
+toolbarMode = "minimal"
+
+[theme]
+base = "light"
+primaryColor = "#30aba4"
+backgroundColor = "#ffffff"
+secondaryBackgroundColor = "#eeeeee"
+textColor = "#333333"
+
+[theme.sidebar]
+backgroundColor = "#4ccbc0"
+textColor = "#12403d"
