@@ -3,6 +3,7 @@
 Usage: python app/answer.py "המקרר לא מייצר קרח" --email demo@example.com
 """
 import argparse
+import re
 import sys
 from itertools import zip_longest
 from pathlib import Path
@@ -106,6 +107,14 @@ def is_busy(error):
     return isinstance(error, errors.APIError) and error.code == 429
 
 
+def fix_minus(text):
+    """Show a negative temperature correctly inside a Hebrew sentence."""
+    # "5°C-" is a minus on the wrong side. "2°C-8°C" and "ל-5°C" are not, so they stay.
+    text = re.sub(r"(?<![\d.\-−])(\d+(?:\.\d+)?)\s*°\s*C[-−](?![\w\-−])", r"-\1°C", text)
+    # A left-to-right mark keeps the minus next to its number on the screen.
+    return re.sub(r"(?<![\w\u200e\-−])[-−](?=\d+(?:\.\d+)?\s*°)", "\u200e-", text)
+
+
 def openai_client():
     key = dotenv_values(ENV_FILE).get("OPENAI_API_KEY")
     if not key:
@@ -158,7 +167,7 @@ def write_answer(client, question, devices, chunks, model=MODEL, history=()):
     if reply is None:
         raise RuntimeError("The model did not return a complete answer")
 
-    kind, text, pages = reply.type, reply.text.strip(), []
+    kind, text, pages = reply.type, fix_minus(reply.text.strip()), []
     if kind == "answer":
         # The page comes from the database, so the model cannot invent one.
         used = [chunks[n - 1] for n in dict.fromkeys(reply.sources) if 1 <= n <= len(chunks)]
