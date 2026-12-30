@@ -5,6 +5,7 @@ Usage: python -m streamlit run app/ui.py
 import base64
 import io
 import os
+import re
 import uuid
 from pathlib import Path
 
@@ -20,6 +21,11 @@ LOGO_FILE = Path(__file__).with_name("Logo.png")
 USER_AVATAR = ":material/person:"       # until a profile picture is uploaded
 # One picture for everybody until there is a login.
 PROFILE_FILE = Path(__file__).resolve().parent.parent / "uploads" / "profile.png"
+DEVICE_TYPES = ["מקרר", "מקפיא", "תנור", "כיריים", "מיקרוגל", "מדיח כלים", "מכונת כביסה",
+                "מייבש כביסה", "מיקסר", "מזגן", "שואב אבק"]    # suggestions; any type is allowed
+MAX_PDF_MB = 50                          # same limits as the server
+MAX_FIELD = 100
+REFRESH_SECONDS = 5                      # while a manual is being read
 MAX_PICTURE_MB = 10
 MAX_PICTURE_PIXELS = 50_000_000
 BAD_PICTURE = "לא ניתן לקרוא את הקובץ הזה. כדאי לבחור תמונת PNG או JPG אחרת."
@@ -51,6 +57,12 @@ STYLE = """
 }
 [data-testid="stSidebar"] button[kind="secondary"] { background: #ffffff; border-radius: 12px; }
 
+/* The panel title on the right and the plus button on the left. */
+.st-key-devices_title { direction: rtl; justify-content: space-between; flex-wrap: nowrap; }
+[data-testid="stSidebar"] [data-testid="stCaptionContainer"] { color: #12403d; opacity: 1; }
+[data-testid="stDialog"] :is(input, label) { direction: rtl; text-align: right; }
+[data-testid="InputInstructions"] { display: none; }     /* an English hint that covers the text */
+
 /* The last buttons stay at the bottom of the panel. */
 [data-testid="stSidebarContent"], [data-testid="stSidebarUserContent"],
 [data-testid="stSidebarUserContent"] > div { display: flex; flex-direction: column; }
@@ -67,7 +79,7 @@ STYLE = """
 [data-testid="stFileUploaderDropzone"] { justify-content: center; }
 [data-testid="stFileUploaderDropzone"] button { font-size: 0; }
 [data-testid="stFileUploaderDropzone"] button * { display: none; }
-[data-testid="stFileUploaderDropzone"] button::after { content: "בחירת תמונה"; font-size: 1rem; }
+[data-testid="stFileUploaderDropzone"] button::after { content: "בחירת קובץ"; font-size: 1rem; }
 
 [data-testid="stChatInput"] > div { border-radius: 24px; }
 [data-testid="stChatMessage"] { background: transparent; padding: 0.5rem 0; }
@@ -242,20 +254,89 @@ def show(message):
                 f"חוברת ה{s['device']}, עמ' {s['page']}" for s in message["sources"]))
 
 
-def show_devices():
-    st.header("המכשירים שלי")
+def get_devices():
+    """Return the devices, or a message to show when they cannot be loaded."""
     try:
         response = call("GET", "/devices")
         response.raise_for_status()
-        devices = response.json()
+        return response.json(), None
     except httpx.ConnectError:
-        st.warning(SERVER_OFF)
-        return
+        return [], SERVER_OFF
     except (httpx.HTTPError, ValueError):
-        st.warning(FAILED)
-        return
+        return [], FAILED
+
+
+def as_plain(text):
+    """Keep signs in a typed name from changing its style."""
+    return re.sub(r"([\\`*_{}\[\]<>#$~:!|])", r"\\\1", text)
+
+
+def show_device_list():
+    # The page loads the devices once. Only a refresh of this list loads them again.
+    devices, problem = st.session_state.pop("loaded_devices", None) or get_devices()
+    if problem:
+        st.warning(problem)
+    elif not devices:
+        st.markdown("עוד אין מכשירים. אפשר להוסיף בלחיצה על +")
     for device in devices:
-        st.markdown(f"**{device['nickname'] or device['type']}**  \n{device['model']}")
+        name = as_plain(device["nickname"] or device["type"])
+        kind = f"{as_plain(device['type'])} " if device["nickname"] else ""
+        st.markdown(f"**{name}**  \n{kind}{as_plain(device['model'])}")
+        if device["message"]:
+            st.caption(("⏳ " if device["status"] == "processing" else "⚠️ ") + device["message"])
+
+
+def send_device(file, kind, model, nickname, replaces):
+    """Return a message to show, or None when the server started to read the manual."""
+    data = {"type": kind, "model": model, "nickname": nickname}
+    if replaces is not None:
+        data["replaces"] = str(replaces)
+    try:
+        response = call("POST", "/devices", data=data,
+                        files={"file": ("manual.pdf", file.getvalue(), "application/pdf")})
+        return None if response.status_code == 202 else response.json().get("message", FAILED)
+    except httpx.ConnectError:
+        return SERVER_OFF
+    except (httpx.HTTPError, ValueError):
+        return FAILED
+
+
+@st.dialog("הוספת מכשיר")
+def device_dialog():
+    devices, _ = get_devices()
+    file = st.file_uploader(f"חוברת ההוראות (PDF, עד {MAX_PDF_MB} מגה)", type="pdf",
+                            max_upload_size=MAX_PDF_MB)
+    kind = st.selectbox("סוג המכשיר", DEVICE_TYPES, index=None, accept_new_options=True,
+                        placeholder="אפשר לבחור או לכתוב")
+    model = st.text_input("דגם", max_chars=MAX_FIELD, placeholder="למשל Samsung RT58")
+    nickname = st.text_input("שם (לא חובה)", max_chars=MAX_FIELD, placeholder="למשל המקרר במרתף")
+
+    kind, replaces = (kind or "").strip(), None
+    same = {d["id"]: d for d in devices if d["type"] == kind and d["status"] == "ready"}
+    if same:
+        replaces = st.radio(
+            f"כבר יש ברשימה {as_plain(kind)}. לבטל את הישן?", [None, *same],
+            format_func=lambda i: "לא, להשאיר" if i is None else
+            f"כן, לבטל את {as_plain(same[i]['nickname'] or same[i]['model'])}")
+        st.caption("המכשיר הישן יוסתר רק אחרי שהחוברת החדשה מוכנה.")
+
+    if st.button("הוספה", type="primary", use_container_width=True):
+        if not (file and kind and model.strip()):
+            st.warning("כדאי לצרף חוברת ולמלא סוג ודגם.")
+        elif problem := send_device(file, kind, model, nickname, replaces):
+            st.warning(problem)
+        else:
+            st.rerun()                                  # closes the window
+
+
+def show_devices():
+    with st.container(key="devices_title", horizontal=True, vertical_alignment="center"):
+        st.header("המכשירים שלי", width="content")
+        if st.button("", icon=":material/add:", help="הוספת מכשיר", key="add_device"):
+            device_dialog()
+    st.session_state.loaded_devices = devices, _ = get_devices()
+    reading = any(d["status"] == "processing" for d in devices)
+    st.fragment(show_device_list, run_every=REFRESH_SECONDS if reading else None)()
 
 
 st.set_page_config(page_title="היד השלישית שלי", page_icon=logo())
@@ -270,7 +351,7 @@ with st.sidebar:
 show_profile_button()
 chat = saved_chat(st.query_params["chat"])
 
-typed = st.chat_input("מה תרצה לשאול?", max_chars=MAX_QUESTION)
+typed = st.chat_input("מה תרצו לשאול?", max_chars=MAX_QUESTION)
 if not chat["messages"] and not typed:
     show_welcome()
 for item in chat["messages"]:
