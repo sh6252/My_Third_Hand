@@ -2,6 +2,8 @@
 # Reachable from this computer only.
 address = "127.0.0.1"
 showEmailPrompt = false
+# Lets the page load the font file from app/static.
+enableStaticServing = true
 
 [browser]
 gatherUsageStats = false
@@ -15,9 +17,12 @@ primaryColor = "#30aba4"
 backgroundColor = "#ffffff"
 secondaryBackgroundColor = "#eeeeee"
 textColor = "#333333"
-# Miriam comes with Windows. Other computers use the next font in the list.
-font = "Miriam, 'Miriam Libre', Arial, sans-serif"
-baseFontSize = 17
+font = "'Varela Round', Arial, sans-serif"
+
+[[theme.fontFaces]]
+family = "Varela Round"
+url = "app/static/VarelaRound-Regular.ttf"
+weight = 400
 
 [theme.sidebar]
 backgroundColor = "#4ccbc0"

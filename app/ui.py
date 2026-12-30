@@ -10,7 +10,7 @@ from pathlib import Path
 
 import httpx
 import streamlit as st
-from PIL import Image, ImageOps
+from PIL import Image, ImageDraw, ImageOps
 
 API_URL = os.environ.get("API_URL", "http://127.0.0.1:8000")
 MAX_QUESTION = 500                       # same limits as the server
@@ -73,13 +73,28 @@ STYLE = """
 [data-testid="stChatMessage"] { background: transparent; padding: 0.5rem 0; }
 [data-testid="stChatMessageAvatarCustom"] { background: #fe9431; color: #ffffff; }
 
+/* The profile picture: a round button at the top right. */
+.st-key-profile { position: fixed; top: 0.75rem; right: 1rem; z-index: 999991; width: auto; }
+.st-key-profile button {
+    width: 3rem; height: 3rem; min-height: 0; padding: 0; overflow: hidden;
+    border: 2px solid #30aba4; border-radius: 50%; background: #fe9431 center / cover;
+    color: #ffffff;
+}
+.st-key-profile button:is(:hover, :focus-visible) { border-color: #fe9431; color: #ffffff; }
+/* The name is only for screen readers. */
+.st-key-profile button [data-testid="stMarkdownContainer"] { position: absolute; opacity: 0; }
+[data-testid="stToolbar"] { margin-right: 4rem; }   /* room for the picture */
+[data-testid="stChatMessageAvatarCustom"] { border-radius: 50%; }
+
 .welcome { direction: rtl; text-align: center; padding-top: 6vh; }
+/* Miriam comes with Windows. Other computers use the next font in the list. */
+.welcome :is(h1, h2, p) { font-family: Miriam, "Miriam Libre", "Varela Round", sans-serif; }
 .welcome img { height: 150px; }
 .welcome :is(h1, h2, p) { margin: 0; line-height: 1.4; }
 .welcome h1 { font-size: 2.4rem; color: #30aba4; padding: 0.5rem 0 0; }
 .welcome h1 span { color: #fe9431; }
-.welcome h2 { font-size: 1.5rem; font-weight: 400; color: #30aba4; padding: 0; }
-.welcome p { font-size: 1.1rem; color: #555555; }
+.welcome h2 { font-size: 1.5rem; font-weight: 600; color: #30aba4; padding: 0; }
+.welcome p { font-size: 1.1rem; font-weight: 600; color: #555555; }
 </style>
 """
 
@@ -143,13 +158,16 @@ def profile_picture():
 
 
 def save_picture(uploaded):
-    """Save the uploaded picture as a small square. Return False if it cannot be read."""
+    """Save the uploaded picture as a small circle. Return False if it cannot be read."""
     try:
         with Image.open(uploaded, formats=["PNG", "JPEG"]) as image:
             if image.width * image.height > MAX_PICTURE_PIXELS:
                 return False
             image = ImageOps.exif_transpose(image).convert("RGBA")
         small = ImageOps.fit(image, (256, 256))
+        circle = Image.new("L", small.size)
+        ImageDraw.Draw(circle).ellipse((0, 0, 255, 255), fill=255)
+        small.putalpha(circle)
         PROFILE_FILE.parent.mkdir(exist_ok=True)
         # Replace only when the new file is complete, so a failure keeps the old picture.
         temporary = PROFILE_FILE.with_suffix(".tmp")
@@ -176,14 +194,29 @@ def picture_dialog():
             st.rerun()
 
 
-def show_welcome():
+def as_address(image):
+    """Return the picture as text that can be used as an address inside the page."""
     data = io.BytesIO()
-    logo().save(data, "PNG")
-    source = base64.b64encode(data.getvalue()).decode()
+    image.save(data, "PNG")
+    return "data:image/png;base64," + base64.b64encode(data.getvalue()).decode()
+
+
+def show_profile_button():
+    picture = profile_picture()
+    icon = USER_AVATAR if picture == USER_AVATAR else None
+    with st.container(key="profile"):
+        if icon is None:
+            st.html(f"<style>.st-key-profile button "
+                    f"{{ background-image: url({as_address(picture)}); }}</style>")
+        if st.button("החלפת תמונת הפרופיל", icon=icon):
+            picture_dialog()
+
+
+def show_welcome():
     # One element, so the first question replaces all of it at once.
     st.html(f"""
         <div class="welcome">
-            <img src="data:image/png;base64,{source}" alt="">
+            <img src="{as_address(logo())}" alt="">
             <h1>היד השלישית <span>שלי</span></h1>
             <h2>העוזרת החכמה של הבית</h2>
             <p>לא מתקנת במקומך, אבל תמיד יודעת למצוא את התשובה</p>
@@ -233,9 +266,8 @@ if "chat" not in st.query_params:        # the address keeps the chat's id
 with st.sidebar:
     show_devices()
     with st.container(key="panel_bottom"):
-        if st.button("תמונת פרופיל", use_container_width=True):
-            picture_dialog()
         st.button("שיחה חדשה", use_container_width=True, on_click=new_chat)
+show_profile_button()
 chat = saved_chat(st.query_params["chat"])
 
 typed = st.chat_input("מה תרצה לשאול?", max_chars=MAX_QUESTION)
