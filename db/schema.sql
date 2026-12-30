@@ -31,4 +31,14 @@ CREATE TABLE chunks (
 
 CREATE INDEX chunks_device_id_idx ON chunks (device_id);
 
+-- Small parts of long chunks, used only for searching. The answer model gets the whole chunk.
+CREATE TABLE pieces (
+    id        BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    chunk_id  BIGINT NOT NULL REFERENCES chunks (id) ON DELETE CASCADE,
+    text      TEXT NOT NULL,
+    embedding VECTOR(1536) NOT NULL
+);
+
+CREATE INDEX pieces_chunk_id_idx ON pieces (chunk_id);
+
 COMMIT;

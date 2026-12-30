@@ -88,7 +88,10 @@ SEARCH = """
     JOIN users u ON u.id = d.user_id
     WHERE u.email = %(email)s AND NOT d.archived AND c.embedding IS NOT NULL
       AND c.id <> ALL(%(skip)s::bigint[])
-    ORDER BY c.embedding <=> %(vector)s::vector
+    -- A long chunk is as close as its closest piece. LEAST ignores a chunk without pieces.
+    ORDER BY LEAST(c.embedding <=> %(vector)s::vector,
+                   (SELECT min(p.embedding <=> %(vector)s::vector)
+                    FROM pieces p WHERE p.chunk_id = c.id))
     LIMIT %(limit)s
 """
 

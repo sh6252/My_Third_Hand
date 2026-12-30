@@ -2,7 +2,8 @@
 
 Usage: python db/embed_chunks.py [--all]
 
-Running again sends only chunks without an embedding, so nothing is sent twice.
+A long chunk covers several subjects, so its small pieces also get embeddings.
+Running again sends only what has no embedding yet, so nothing is sent twice.
 Use --all after changing MODEL: vectors of different models cannot be compared.
 """
 import argparse
@@ -18,6 +19,8 @@ from load_chunks import ENV_FILE, connect
 MODEL = "gemini-embedding-2"
 DIMENSIONS = 1536  # must match the embedding column in schema.sql
 BATCH_SIZE = 20
+PIECE_SIZE = 600  # characters; longer chunks are also searched by their pieces
+MIN_PIECE = 30
 LIMIT_WAIT = 60  # seconds; the free tier allows 100 texts per minute
 LIMIT_RETRIES = 2
 
@@ -62,6 +65,42 @@ def embed(client, texts, wait=True):
     return [item.values for item in response.embeddings]
 
 
+def split_pieces(text):
+    """Split at line ends into pieces of up to PIECE_SIZE characters. A longer line stays whole."""
+    pieces, current = [], ""
+    for line in text.split("\n"):
+        if current and len(current) + len(line) + 1 > PIECE_SIZE:
+            pieces.append(current)
+            current = line
+        else:
+            current = f"{current}\n{line}" if current else line
+    pieces.append(current)
+    return [p for p in pieces if len(p.strip()) >= MIN_PIECE]
+
+
+def embed_pieces(client, conn):
+    """Add pieces to long chunks that have none. Return how many pieces were added."""
+    rows = conn.execute(
+        "SELECT id, text FROM chunks c WHERE length(text) > %s "
+        "AND NOT EXISTS (SELECT 1 FROM pieces p WHERE p.chunk_id = c.id) ORDER BY id",
+        (PIECE_SIZE,),
+    ).fetchall()
+    added, batch = 0, []
+    for number, (chunk_id, text) in enumerate(rows, start=1):
+        batch += [(chunk_id, piece) for piece in split_pieces(text)]
+        if batch and (len(batch) >= BATCH_SIZE or number == len(rows)):
+            vectors = embed(client, [as_document(piece) for _, piece in batch])
+            with conn.cursor() as cur:
+                cur.executemany(
+                    "INSERT INTO pieces (chunk_id, text, embedding) VALUES (%s, %s, %s::vector)",
+                    [(*row, str(vector)) for row, vector in zip(batch, vectors)],
+                )
+            conn.commit()  # only whole chunks, so a failure never leaves half of the pieces
+            added += len(batch)
+            batch = []
+    return added
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--all", action="store_true", help="replace existing embeddings")
@@ -72,6 +111,7 @@ def main():
         if args.all:
             # Clear first, so a failure never leaves vectors of two models.
             conn.execute("UPDATE chunks SET embedding = NULL")
+            conn.execute("DELETE FROM pieces")
             conn.commit()
         rows = conn.execute(
             "SELECT id, text FROM chunks WHERE embedding IS NULL ORDER BY id"
@@ -89,7 +129,12 @@ def main():
                     [(str(vector), row[0]) for vector, row in zip(vectors, batch)],
                 )
             conn.commit()  # keep finished batches if a later one fails
-    print(f"embedded {len(rows)} chunks")
+        try:
+            added = embed_pieces(client, conn)
+        except errors.APIError as error:
+            sys.exit(f"Gemini request failed: {error.code} {error.status}. "
+                     "Some pieces are missing, run again without --all")
+    print(f"embedded {len(rows)} chunks and {added} pieces")
 
 
 if __name__ == "__main__":

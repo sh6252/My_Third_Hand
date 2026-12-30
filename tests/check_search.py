@@ -18,13 +18,15 @@ from load_chunks import connect  # noqa: E402
 TOP_K = (3, 6, 8)
 
 SEARCH = """
-    SELECT c.page, c.text, 1 - (c.embedding <=> %(vector)s::vector) AS score
+    SELECT c.page, c.text, 1 - LEAST(c.embedding <=> %(vector)s::vector,
+                                     (SELECT min(p.embedding <=> %(vector)s::vector)
+                                      FROM pieces p WHERE p.chunk_id = c.id)) AS score
     FROM chunks c
     JOIN devices d ON d.id = c.device_id
     JOIN users u ON u.id = d.user_id
     WHERE u.email = %(email)s AND NOT d.archived AND c.embedding IS NOT NULL
       AND (%(device)s::text IS NULL OR d.type = %(device)s)
-    ORDER BY c.embedding <=> %(vector)s::vector
+    ORDER BY score DESC
 """
 
 
