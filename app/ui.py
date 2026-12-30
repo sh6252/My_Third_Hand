@@ -3,13 +3,15 @@
 Usage: python -m streamlit run app/ui.py
 """
 import os
+import uuid
 
 import httpx
 import streamlit as st
 
 API_URL = os.environ.get("API_URL", "http://127.0.0.1:8000")
 MAX_QUESTION = 500                       # same limits as the server
-MAX_TURNS = 3
+MAX_REPLY = 2000
+MAX_TURNS = 5
 TIMEOUT = httpx.Timeout(120, connect=5)
 SERVER_OFF = "השרת לא פועל. כדאי להפעיל אותו ולנסות שוב."
 FAILED = "יש תקלה כרגע, כדאי לנסות שוב מאוחר יותר."
@@ -50,14 +52,20 @@ def ask(question, history):
 
 
 def next_history(history, question, reply):
-    """Keep the conversation only while the assistant is asking clarifying questions."""
+    """Add the turn and keep the last ones. An error is not part of the conversation."""
     if reply["type"] == "error":
-        return history                   # so the user can send the same message again
-    if reply["type"] != "clarify":
-        return []
-    turns = [*history, {"question": question, "reply": reply["text"]}]
-    # The first turn holds the original question, so it always stays.
-    return turns if len(turns) <= MAX_TURNS else [turns[0], *turns[-(MAX_TURNS - 1):]]
+        return history
+    return [*history, {"question": question, "reply": reply["text"][:MAX_REPLY]}][-MAX_TURNS:]
+
+
+@st.cache_resource(max_entries=100, show_spinner=False)
+def saved_chat(chat_id):
+    """Return the same chat after a page refresh. It is lost when Streamlit stops."""
+    return {"messages": [], "history": []}
+
+
+def new_chat():
+    st.query_params["chat"] = uuid.uuid4().hex
 
 
 def as_markdown(text):
@@ -95,26 +103,26 @@ def show_devices():
 
 st.set_page_config(page_title="היד השלישית שלי", page_icon="🔧")
 st.html(STYLE)
-st.session_state.setdefault("messages", [])
-st.session_state.setdefault("history", [])
+if "chat" not in st.query_params:        # the address keeps the chat's id
+    new_chat()
 
 with st.sidebar:
-    if st.button("שיחה חדשה", use_container_width=True):
-        st.session_state.messages, st.session_state.history = [], []
+    st.button("שיחה חדשה", use_container_width=True, on_click=new_chat)
     show_devices()
+chat = saved_chat(st.query_params["chat"])
 
 st.title("היד השלישית שלי")
 st.markdown("שאלות על תקלות במכשירי הבית, עם תשובות מתוך חוברות ההוראות.")
-for item in st.session_state.messages:
+for item in chat["messages"]:
     show(item)
 
 if typed := st.chat_input("מה קרה למכשיר?", max_chars=MAX_QUESTION):
     asked = {"role": "user", "text": typed}
-    st.session_state.messages.append(asked)
+    chat["messages"].append(asked)
     show(asked)
     with st.spinner("מחפש בחוברות..."):
-        answer = ask(typed, st.session_state.history)
-    st.session_state.history = next_history(st.session_state.history, typed, answer)
+        answer = ask(typed, chat["history"])
+    chat["history"] = next_history(chat["history"], typed, answer)
     answer = {**answer, "role": "assistant"}
-    st.session_state.messages.append(answer)
+    chat["messages"].append(answer)
     show(answer)

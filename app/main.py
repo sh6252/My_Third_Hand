@@ -19,7 +19,7 @@ from load_chunks import connect
 USER_EMAIL = "demo@example.com"          # one fixed user until there is a login
 MAX_QUESTION = 500
 MAX_REPLY = 2000
-MAX_TURNS = 3
+MAX_TURNS = 5
 BAD_QUESTION = f"כדאי לכתוב שאלה, עד {MAX_QUESTION} תווים."
 BAD_HISTORY = "לא ניתן להמשיך את השיחה הזו, כדאי לכתוב את השאלה מחדש."
 BUSY = "יש עומס כרגע, כדאי לנסות שוב בעוד דקה."
@@ -47,7 +47,7 @@ class Turn(BaseModel):
 
 class Question(BaseModel):
     question: UserText
-    # Earlier turns, oldest first. Send them only when replying to a "clarify" answer.
+    # The last turns of the conversation, oldest first.
     history: list[Turn] = Field(default=[], max_length=MAX_TURNS)
 
 
