@@ -4,17 +4,24 @@ Usage: python -m uvicorn main:app --app-dir app
 Then open http://127.0.0.1:8000/docs to try it in the browser.
 """
 import logging
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
 from contextlib import asynccontextmanager
+from pathlib import Path
+from threading import Lock, Thread
 from typing import Annotated, Literal
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Form, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, StringConstraints
 
 from answer import SAFETY, Busy, find_answer, openai_client
-from embed_chunks import gemini_client
-from load_chunks import connect
+from embed_chunks import embed_pieces, embed_whole, gemini_client, is_daily_limit
+from load_chunks import connect, get_user, read_chunks, replace_chunks
 
 USER_EMAIL = "demo@example.com"          # one fixed user until there is a login
 MAX_QUESTION = 500
@@ -22,6 +29,17 @@ MAX_REPLY = 2000
 MAX_TURNS = 5
 BAD_QUESTION = f"כדאי לכתוב שאלה, עד {MAX_QUESTION} תווים."
 BAD_HISTORY = "לא ניתן להמשיך את השיחה הזו, כדאי לכתוב את השאלה מחדש."
+EXTRACT = Path(__file__).resolve().parent.parent / "Sources" / "extract.py"
+EXTRACT_TIMEOUT = 30 * 60                # seconds; a long scanned manual is slow to read
+MAX_PDF_MB = 50
+BAD_DEVICE = "כדאי לצרף קובץ PDF ולמלא סוג מכשיר ודגם, עד 100 תווים בכל שדה."
+BAD_PDF = f"הקובץ צריך להיות PDF, עד {MAX_PDF_MB} מגה."
+BAD_OLD_DEVICE = "המכשיר הישן לא נמצא. כדאי לרענן את הדף ולנסות שוב."
+STATUS_MESSAGES = {
+    "processing": "קוראים את החוברת. זה יכול לקחת כמה דקות.",
+    "failed": "לא הצלחנו לקלוט את החוברת. כדאי לבדוק את הקובץ ולהעלות אותו שוב.",
+    "daily_limit": "המכסה היומית נגמרה. כדאי להעלות את החוברת שוב מחר.",
+}
 BUSY = "יש עומס כרגע, כדאי לנסות שוב בעוד דקה."
 DAILY_LIMIT = "המכסה היומית נגמרה, כדאי לנסות שוב מחר."
 FAILED = "יש תקלה כרגע, כדאי לנסות שוב מאוחר יותר."
@@ -34,6 +52,8 @@ class Device(BaseModel):
     type: str
     model: str
     nickname: str | None
+    status: Literal["processing", "ready", "failed", "daily_limit"]
+    message: str | None                  # explains any status except "ready"
 
 
 UserText = Annotated[
@@ -44,6 +64,10 @@ class Turn(BaseModel):
     question: UserText
     reply: Annotated[
         str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_REPLY)]
+
+
+ShortText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+OptionalText = Annotated[str, StringConstraints(strip_whitespace=True, max_length=100)]
 
 
 class Question(BaseModel):
@@ -72,7 +96,10 @@ class Problem(BaseModel):
 @asynccontextmanager
 async def lifespan(app):
     # A missing key or a closed database stops the server here, not at the first question.
-    connect().close()
+    with connect() as conn:
+        # Work that was cut off when the server stopped will never finish.
+        conn.execute("UPDATE devices SET status = 'failed' WHERE status = 'processing' "
+                     "AND user_id = (SELECT id FROM users WHERE email = %s)", (USER_EMAIL,))
     app.state.openai = openai_client()
     app.state.gemini = gemini_client()
     yield
@@ -93,6 +120,8 @@ def failed(error):
 
 @app.exception_handler(RequestValidationError)
 async def bad_request(request, error):
+    if request.url.path == "/devices":
+        return problem(422, BAD_DEVICE)
     in_history = any("history" in e["loc"] for e in error.errors())
     return problem(422, BAD_HISTORY if in_history else BAD_QUESTION)
 
@@ -102,13 +131,86 @@ def devices():
     try:
         with connect() as conn:
             rows = conn.execute(
-                "SELECT d.id, d.type, d.model, d.nickname FROM devices d "
+                "SELECT d.id, d.type, d.model, d.nickname, d.status FROM devices d "
                 "JOIN users u ON u.id = d.user_id "
                 "WHERE u.email = %s AND NOT d.archived ORDER BY d.id", (USER_EMAIL,)
             ).fetchall()
     except Exception as error:
         return failed(error)
-    return [Device(id=i, type=t, model=m, nickname=n) for i, t, m, n in rows]
+    return [as_device(*row) for row in rows]
+
+
+def as_device(number, kind, model, nickname, status):
+    return Device(id=number, type=kind, model=model, nickname=nickname, status=status,
+                  message=STATUS_MESSAGES.get(status))
+
+
+@app.post("/devices", response_model=Device, status_code=202,
+          responses={code: {"model": Problem} for code in (422, 500)})
+def add_device(request: Request, file: UploadFile, type: Annotated[ShortText, Form()],
+               model: Annotated[ShortText, Form()], nickname: Annotated[OptionalText, Form()] = "",
+               replaces: Annotated[int | None, Form()] = None):
+    """Start reading a manual. replaces: the old device to hide when the new one is ready."""
+    if file.size > MAX_PDF_MB * 1024 * 1024 or file.file.read(5) != b"%PDF-":
+        return problem(422, BAD_PDF)
+    file.file.seek(0)
+    folder = Path(tempfile.mkdtemp(prefix="third_hand_"))
+    try:
+        with open(folder / "manual.pdf", "wb") as target:
+            shutil.copyfileobj(file.file, target)
+        with connect() as conn, conn.cursor() as cur:
+            user_id = get_user(cur, USER_EMAIL)
+            if replaces is not None and not cur.execute(
+                    "SELECT 1 FROM devices WHERE id = %s AND user_id = %s AND NOT archived",
+                    (replaces, user_id)).fetchone():
+                shutil.rmtree(folder, ignore_errors=True)
+                return problem(422, BAD_OLD_DEVICE)
+            # Uploading again after a failure replaces the failed device.
+            cur.execute("DELETE FROM devices WHERE user_id = %s AND type = %s AND model = %s "
+                        "AND status IN ('failed', 'daily_limit')", (user_id, type, model))
+            row = cur.execute(
+                "INSERT INTO devices (user_id, type, model, nickname, status) "
+                "VALUES (%s, %s, %s, %s, 'processing') RETURNING id, type, model, nickname, status",
+                (user_id, type, model, nickname or None)).fetchone()
+    except Exception as error:
+        shutil.rmtree(folder, ignore_errors=True)
+        return failed(error)
+    # A daemon thread, so closing the server does not wait for a long manual.
+    Thread(target=read_manual, daemon=True,
+           args=(request.app.state.gemini, row[0], type, model, folder, replaces)).start()
+    return as_device(*row)
+
+
+one_manual_at_a_time = Lock()
+
+
+def read_manual(gemini, device_id, kind, model, folder, replaces):
+    """Turn an uploaded PDF into searchable chunks, then mark the device as ready."""
+    with one_manual_at_a_time:
+        try:
+            # A separate process: a damaged file cannot stop the server.
+            subprocess.run(
+                [sys.executable, str(EXTRACT), "manual.pdf", f"--device={kind}", f"--model={model}"],
+                cwd=folder, env={**os.environ, "PYTHONUTF8": "1"}, timeout=EXTRACT_TIMEOUT,
+                check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            chunks = read_chunks(folder / "chunks_manual.jsonl")
+            with connect() as conn:
+                with conn.cursor() as cur:
+                    replace_chunks(cur, device_id, chunks)
+                conn.commit()
+                embed_whole(gemini, conn)
+                embed_pieces(gemini, conn)
+                conn.execute("UPDATE devices SET status = 'ready' WHERE id = %s", (device_id,))
+                # Hidden, not deleted, and only now that the new manual works.
+                conn.execute("UPDATE devices SET archived = TRUE WHERE id = %s", (replaces,))
+        except (Exception, SystemExit) as error:
+            log.error("reading a manual failed: %s", type(error).__name__)
+            status = "daily_limit" if is_daily_limit(error) else "failed"
+            with connect() as conn:
+                conn.execute("DELETE FROM chunks WHERE device_id = %s", (device_id,))
+                conn.execute("UPDATE devices SET status = %s WHERE id = %s", (status, device_id))
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
 
 
 @app.post("/questions", response_model=Answer,

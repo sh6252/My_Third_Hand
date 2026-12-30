@@ -14,7 +14,10 @@ CREATE TABLE devices (
     type     TEXT NOT NULL,
     model    TEXT NOT NULL,
     nickname TEXT,
-    archived BOOLEAN NOT NULL DEFAULT FALSE
+    archived BOOLEAN NOT NULL DEFAULT FALSE,
+    -- Only a ready device is searched. daily_limit: failed because Gemini's daily limit ended.
+    status   TEXT NOT NULL DEFAULT 'ready'
+             CHECK (status IN ('processing', 'ready', 'failed', 'daily_limit'))
 );
 
 CREATE INDEX devices_user_id_idx ON devices (user_id);

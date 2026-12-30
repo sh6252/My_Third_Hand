@@ -86,6 +86,23 @@ def split_pieces(text):
     return [p for p in pieces if len(p.strip()) >= MIN_PIECE]
 
 
+def embed_whole(client, conn):
+    """Add embeddings to chunks that have none. Return how many were added."""
+    rows = conn.execute(
+        "SELECT id, text FROM chunks WHERE embedding IS NULL ORDER BY id"
+    ).fetchall()
+    for start in range(0, len(rows), BATCH_SIZE):
+        batch = rows[start:start + BATCH_SIZE]
+        vectors = embed(client, [as_document(text) for _, text in batch])
+        with conn.cursor() as cur:
+            cur.executemany(
+                "UPDATE chunks SET embedding = %s::vector WHERE id = %s",
+                [(str(vector), row[0]) for vector, row in zip(vectors, batch)],
+            )
+        conn.commit()  # keep finished batches if a later one fails
+    return len(rows)
+
+
 def embed_pieces(client, conn):
     """Add pieces to long chunks that have none. Return how many pieces were added."""
     rows = conn.execute(
@@ -109,11 +126,6 @@ def embed_pieces(client, conn):
     return added
 
 
-def failure(error):
-    when = " tomorrow (the daily limit is used up)" if is_daily_limit(error) else ""
-    return f"Gemini request failed: {error.code} {error.status}. Run again without --all{when}. "
-
-
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--all", action="store_true", help="replace existing embeddings")
@@ -126,26 +138,14 @@ def main():
             conn.execute("UPDATE chunks SET embedding = NULL")
             conn.execute("DELETE FROM pieces")
             conn.commit()
-        rows = conn.execute(
-            "SELECT id, text FROM chunks WHERE embedding IS NULL ORDER BY id"
-        ).fetchall()
-        for start in range(0, len(rows), BATCH_SIZE):
-            batch = rows[start:start + BATCH_SIZE]
-            try:
-                vectors = embed(client, [as_document(text) for _, text in batch])
-            except errors.APIError as error:
-                sys.exit(failure(error) + f"{start} of {len(rows)} chunks were saved")
-            with conn.cursor() as cur:
-                cur.executemany(
-                    "UPDATE chunks SET embedding = %s::vector WHERE id = %s",
-                    [(str(vector), row[0]) for vector, row in zip(vectors, batch)],
-                )
-            conn.commit()  # keep finished batches if a later one fails
         try:
-            added = embed_pieces(client, conn)
+            chunks = embed_whole(client, conn)
+            pieces = embed_pieces(client, conn)
         except errors.APIError as error:
-            sys.exit(failure(error) + "Some pieces are missing")
-    print(f"embedded {len(rows)} chunks and {added} pieces")
+            when = " tomorrow (the daily limit is used up)" if is_daily_limit(error) else ""
+            sys.exit(f"Gemini request failed: {error.code} {error.status}. What was finished "
+                     f"is saved. Run again without --all{when}")
+    print(f"embedded {chunks} chunks and {pieces} pieces")
 
 
 if __name__ == "__main__":

@@ -86,7 +86,8 @@ SEARCH = """
     FROM chunks c
     JOIN devices d ON d.id = c.device_id
     JOIN users u ON u.id = d.user_id
-    WHERE u.email = %(email)s AND NOT d.archived AND c.embedding IS NOT NULL
+    WHERE u.email = %(email)s AND NOT d.archived AND d.status = 'ready'
+      AND c.embedding IS NOT NULL
       AND c.id <> ALL(%(skip)s::bigint[])
     -- A long chunk is as close as its closest piece. LEAST ignores a chunk without pieces.
     ORDER BY LEAST(c.embedding <=> %(vector)s::vector,
@@ -153,7 +154,7 @@ def search(conn, email, vector, limit=TOP_K, skip=()):
 def user_devices(conn, email):
     return conn.execute(
         "SELECT d.type, d.model FROM devices d JOIN users u ON u.id = d.user_id "
-        "WHERE u.email = %s AND NOT d.archived ORDER BY d.id", (email,)
+        "WHERE u.email = %s AND NOT d.archived AND d.status = 'ready' ORDER BY d.id", (email,)
     ).fetchall()
 
 

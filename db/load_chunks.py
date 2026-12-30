@@ -43,7 +43,8 @@ def get_user(cur, email):
 
 def get_device(cur, user_id, device_type, model):
     rows = cur.execute(
-        "SELECT id FROM devices WHERE user_id = %s AND type = %s AND model = %s",
+        "SELECT id FROM devices WHERE user_id = %s AND type = %s AND model = %s "
+        "AND NOT archived",
         (user_id, device_type, model),
     ).fetchall()
     if len(rows) > 1:
@@ -54,6 +55,17 @@ def get_device(cur, user_id, device_type, model):
         "INSERT INTO devices (user_id, type, model) VALUES (%s, %s, %s) RETURNING id",
         (user_id, device_type, model),
     ).fetchone()[0]
+
+
+def replace_chunks(cur, device_id, chunks):
+    """Return how many old chunks were removed."""
+    cur.execute("DELETE FROM chunks WHERE device_id = %s", (device_id,))
+    removed = cur.rowcount
+    cur.executemany(
+        "INSERT INTO chunks (device_id, chapter, page, text) VALUES (%s, %s, %s, %s)",
+        [(device_id, c["chapter"] or None, c["page"], c["text"]) for c in chunks],
+    )
+    return removed
 
 
 def main():
@@ -67,12 +79,7 @@ def main():
     with connect() as conn, conn.cursor() as cur:
         user_id = get_user(cur, args.email)
         device_id = get_device(cur, user_id, chunks[0]["device"], chunks[0]["model"])
-        cur.execute("DELETE FROM chunks WHERE device_id = %s", (device_id,))
-        removed = cur.rowcount
-        cur.executemany(
-            "INSERT INTO chunks (device_id, chapter, page, text) VALUES (%s, %s, %s, %s)",
-            [(device_id, c["chapter"] or None, c["page"], c["text"]) for c in chunks],
-        )
+        removed = replace_chunks(cur, device_id, chunks)
     print(f"device {device_id}: removed {removed}, loaded {len(chunks)} chunks")
 
 

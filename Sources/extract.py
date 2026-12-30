@@ -6,6 +6,7 @@
 import argparse
 import io
 import json
+import os
 import re
 import subprocess
 from collections import Counter
@@ -13,6 +14,12 @@ from pathlib import Path
 from statistics import median
 
 import pymupdf
+
+# התוכנות החיצוניות לא מוגדרות ב-PATH הקבוע, לכן מוסיפים את התיקיות שלהן אם הן קיימות
+for folder in (Path(__file__).resolve().parent / "poppler" / "Library" / "bin",
+               Path("C:/Program Files/Tesseract-OCR")):
+    if folder.is_dir():
+        os.environ["PATH"] = f"{folder}{os.pathsep}{os.environ['PATH']}"
 
 JUNK = [r"\b\d{4}-\d{2}-\d{2}\b", r"\b\d{1,2}:\d{2}:\d{2}\b",
              r"^Untitled-\d+.*"]                      # שם קובץ של תוכנת העימוד
