@@ -1,6 +1,6 @@
 """Measure retrieval on the test questions. Changes nothing in the database.
 
-Usage: python tests/check_search.py --email demo@example.com [--details]
+Usage: python tests/check_search.py --email demo@example.com [--model gemini] [--details]
 
 For each expected chunk, prints its place in the results. A chunk counts only
 if both the page and the text match, because one page can hold many faults.
@@ -18,14 +18,36 @@ from load_chunks import connect  # noqa: E402
 TOP_K = (3, 6)
 
 SEARCH = """
-    SELECT c.page, c.text, 1 - (c.embedding <=> %(vector)s::vector) AS score
+    SELECT c.page, c.text, 1 - (v.embedding <=> %(vector)s::vector) AS score
     FROM chunks c
+    JOIN test_vectors v ON v.chunk_id = c.id
     JOIN devices d ON d.id = c.device_id
     JOIN users u ON u.id = d.user_id
-    WHERE u.email = %(email)s AND NOT d.archived AND c.embedding IS NOT NULL
+    WHERE u.email = %(email)s AND NOT d.archived
       AND (%(device)s::text IS NULL OR d.type = %(device)s)
-    ORDER BY c.embedding <=> %(vector)s::vector
+    ORDER BY v.embedding <=> %(vector)s::vector
 """
+
+
+def prepare_vectors(conn, model, questions):
+    """Fill a temporary table with chunk vectors and return the question vectors.
+
+    The table disappears when the connection closes.
+    """
+    conn.execute("CREATE TEMP TABLE test_vectors (chunk_id BIGINT, embedding VECTOR(1536))")
+    if model == "openai":
+        conn.execute("INSERT INTO test_vectors SELECT id, embedding FROM chunks "
+                     "WHERE embedding IS NOT NULL")
+        return embed(openai_client(), questions)[0]
+
+    import gemini_vectors as gemini
+    rows = conn.execute("SELECT id, text FROM chunks ORDER BY id").fetchall()
+    vectors = gemini.embed([gemini.as_document(text) for _, text in rows]
+                           + [gemini.as_query(q) for q in questions])
+    with conn.cursor() as cur:
+        cur.executemany("INSERT INTO test_vectors VALUES (%s, %s::vector)",
+                        [(row[0], str(v)) for row, v in zip(rows, vectors)])
+    return vectors[len(rows):]
 
 
 def place(results, expected):
@@ -64,13 +86,13 @@ def report(conn, questions, vectors, email, by_device, details):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--email", required=True)
+    parser.add_argument("--model", choices=("openai", "gemini"), default="openai")
     parser.add_argument("--details", action="store_true", help="print the first results")
     args = parser.parse_args()
 
     questions = json.loads((ROOT / "tests" / "questions.json").read_text(encoding="utf-8"))
-    vectors, tokens = embed(openai_client(), [q["question"] for q in questions])
-    print(f"{len(questions)} questions, {tokens} tokens")
     with connect() as conn:
+        vectors = prepare_vectors(conn, args.model, [q["question"] for q in questions])
         for by_device in (True, False):
             report(conn, questions, vectors, args.email, by_device, args.details)
 
