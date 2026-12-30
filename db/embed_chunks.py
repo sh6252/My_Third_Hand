@@ -38,8 +38,11 @@ def as_document(text):
     return f"title: none | text: {text}"
 
 
-def embed(client, texts):
-    """Return one vector per text, in the same order."""
+def embed(client, texts, wait=True):
+    """Return one vector per text, in the same order.
+
+    With wait=False a rate limit raises at once, for when a user is waiting.
+    """
     for attempt in range(LIMIT_RETRIES + 1):
         try:
             response = client.models.embed_content(
@@ -50,7 +53,7 @@ def embed(client, texts):
             )
             break
         except errors.APIError as error:
-            if error.code != 429 or attempt == LIMIT_RETRIES:
+            if error.code != 429 or not wait or attempt == LIMIT_RETRIES:
                 raise
             print(f"Gemini rate limit reached, waiting {LIMIT_WAIT} seconds")
             time.sleep(LIMIT_WAIT)

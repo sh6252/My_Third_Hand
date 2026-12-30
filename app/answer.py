@@ -9,7 +9,8 @@ from pathlib import Path
 from typing import Literal
 
 from dotenv import dotenv_values
-from openai import OpenAI, OpenAIError
+from google.genai import errors
+from openai import OpenAI, OpenAIError, RateLimitError
 from pydantic import BaseModel
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "db"))
@@ -69,6 +70,14 @@ SEARCH = """
 """
 
 
+class Busy(Exception):
+    """A rate limit was reached. Trying again in a minute should help."""
+
+    def __init__(self, danger=False):
+        super().__init__("rate limit reached")
+        self.danger = danger
+
+
 class Reply(BaseModel):
     type: Literal["answer", "clarify", "not_found"]
     text: str
@@ -78,6 +87,12 @@ class Reply(BaseModel):
 
 class Phrases(BaseModel):
     queries: list[str]
+
+
+def is_busy(error):
+    if isinstance(error, RateLimitError):
+        return error.code != "insufficient_quota"    # no credit left: waiting will not help
+    return isinstance(error, errors.APIError) and error.code == 429
 
 
 def openai_client():
@@ -109,7 +124,7 @@ def build_input(question, devices, chunks):
 
 
 def write_answer(client, question, devices, chunks, model=MODEL):
-    """Return (type, final text, pages used, danger)."""
+    """Return (type, text, pages used, danger)."""
     response = client.responses.parse(
         model=model,
         instructions=INSTRUCTIONS,
@@ -132,8 +147,6 @@ def write_answer(client, question, devices, chunks, model=MODEL):
             kind = "not_found"           # an answer without a source is not trusted
     if kind == "not_found":
         text, pages = NOT_FOUND, []
-    if pages:
-        text += "\n" + "מקור: " + ", ".join(f"חוברת ה{device}, עמ' {page}" for device, page in pages)
     return kind, text, pages, reply.danger
 
 
@@ -151,37 +164,57 @@ def rephrase(client, question):
     return [p.strip() for p in phrases if p.strip()][:3]
 
 
-def search_again(client, gemini, conn, email, question, seen):
+def search_again(client, gemini, conn, email, question, seen, wait):
     """Search with other wordings. Return only chunks that were not read yet."""
     phrases = rephrase(client, question)
     if not phrases:
         return []
-    vectors = embed(gemini, [as_query(p) for p in phrases])
+    vectors = embed(gemini, [as_query(p) for p in phrases], wait)
     results = [search(conn, email, v, skip=seen) for v in vectors]
     # Take turns between the phrases, so one bad phrase cannot fill the list.
     in_turns = [chunk for group in zip_longest(*results) for chunk in group if chunk]
     return list({chunk[5]: chunk for chunk in in_turns}.values())[:TOP_K]
 
 
-def answer_question(client, gemini, conn, email, question, vector=None, model=MODEL):
-    """Return (type, final text, pages used, whether a second search ran)."""
-    if vector is None:
-        vector = embed(gemini, [as_query(question)])[0]
-    devices = user_devices(conn, email)
-    chunks = search(conn, email, vector)
-    if not chunks:
-        raise LookupError("This user has no manuals to search")
-    kind, text, pages, danger = write_answer(client, question, devices, chunks, model)
+def find_answer(client, gemini, conn, email, question, vector=None, model=MODEL, wait=True):
+    """Return (type, text, pages used, danger, whether a second search ran).
+
+    Raise Busy when a rate limit stops either search: "not found" would be misleading.
+    """
+    try:
+        if vector is None:
+            vector = embed(gemini, [as_query(question)], wait)[0]
+        devices = user_devices(conn, email)
+        chunks = search(conn, email, vector)
+        if not chunks:
+            raise LookupError("This user has no manuals to search")
+        kind, text, pages, danger = write_answer(client, question, devices, chunks, model)
+    except (RateLimitError, errors.APIError) as error:
+        if is_busy(error):
+            raise Busy() from error
+        raise
 
     second = kind == "not_found"
     if second:                           # once per question, only when nothing was found
         try:
-            fresh = search_again(client, gemini, conn, email, question, [c[5] for c in chunks])
+            fresh = search_again(client, gemini, conn, email, question,
+                                 [c[5] for c in chunks], wait)
             if fresh:
                 kind, text, pages, again = write_answer(client, question, devices, fresh, model)
                 danger = danger or again
         except Exception as error:       # the first reply is still valid
+            if is_busy(error):
+                raise Busy(danger) from error
             print(f"second search failed: {type(error).__name__}", file=sys.stderr)
+    return kind, text, pages, danger, second
+
+
+def answer_question(client, gemini, conn, email, question, vector=None, model=MODEL):
+    """Return (type, text with sources and safety note, pages used, second search ran)."""
+    kind, text, pages, danger, second = find_answer(
+        client, gemini, conn, email, question, vector, model)
+    if pages:
+        text += "\n" + "מקור: " + ", ".join(f"חוברת ה{device}, עמ' {page}" for device, page in pages)
     if danger:
         text += "\n" + SAFETY
     return kind, text, pages, second
@@ -200,6 +233,8 @@ def main():
                 openai_client(), gemini_client(), conn, args.email, args.question, model=args.model)
     except LookupError as error:
         sys.exit(str(error))
+    except Busy as error:
+        sys.exit(str(error) + (f"\n{SAFETY}" if error.danger else ""))
     except OpenAIError as error:
         # The full message can include part of the key.
         sys.exit(f"OpenAI request failed: {type(error).__name__} ({getattr(error, 'code', None)})")
