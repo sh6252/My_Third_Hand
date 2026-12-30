@@ -1,9 +1,11 @@
 """Create OpenAI embeddings for chunks that do not have one yet.
 
-Usage: python db/embed_chunks.py
+Usage: python db/embed_chunks.py [--all]
 
 Running again sends only chunks without an embedding, so nothing is paid twice.
+Use --all after changing MODEL: vectors of different models cannot be compared.
 """
+import argparse
 import sys
 
 from dotenv import dotenv_values
@@ -11,7 +13,7 @@ from openai import OpenAI, OpenAIError
 
 from load_chunks import ENV_FILE, connect
 
-MODEL = "text-embedding-3-small"
+MODEL = "text-embedding-3-large"
 DIMENSIONS = 1536  # must match the embedding column in schema.sql
 BATCH_SIZE = 50
 
@@ -33,9 +35,17 @@ def embed(client, texts):
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--all", action="store_true", help="replace existing embeddings")
+    args = parser.parse_args()
+
     client = openai_client()
     total_tokens = 0
     with connect() as conn:
+        if args.all:
+            # Clear first, so a failure never leaves vectors of two models.
+            conn.execute("UPDATE chunks SET embedding = NULL")
+            conn.commit()
         rows = conn.execute(
             "SELECT id, text FROM chunks WHERE embedding IS NULL ORDER BY id"
         ).fetchall()
