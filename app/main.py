@@ -10,7 +10,7 @@ from typing import Annotated, Literal
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, StringConstraints
+from pydantic import BaseModel, Field, StringConstraints
 
 from answer import SAFETY, Busy, find_answer, openai_client
 from embed_chunks import gemini_client
@@ -18,7 +18,10 @@ from load_chunks import connect
 
 USER_EMAIL = "demo@example.com"          # one fixed user until there is a login
 MAX_QUESTION = 500
+MAX_REPLY = 2000
+MAX_TURNS = 3
 BAD_QUESTION = f"כדאי לכתוב שאלה, עד {MAX_QUESTION} תווים."
+BAD_HISTORY = "לא ניתן להמשיך את השיחה הזו, כדאי לכתוב את השאלה מחדש."
 BUSY = "יש עומס כרגע, כדאי לנסות שוב בעוד דקה."
 FAILED = "יש תקלה כרגע, כדאי לנסות שוב מאוחר יותר."
 
@@ -32,9 +35,20 @@ class Device(BaseModel):
     nickname: str | None
 
 
+UserText = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_QUESTION)]
+
+
+class Turn(BaseModel):
+    question: UserText
+    reply: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_REPLY)]
+
+
 class Question(BaseModel):
-    question: Annotated[
-        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_QUESTION)]
+    question: UserText
+    # Earlier turns, oldest first. Send them only when replying to a "clarify" answer.
+    history: list[Turn] = Field(default=[], max_length=MAX_TURNS)
 
 
 class Source(BaseModel):
@@ -78,7 +92,8 @@ def failed(error):
 
 @app.exception_handler(RequestValidationError)
 async def bad_request(request, error):
-    return problem(422, BAD_QUESTION)
+    in_history = any("history" in e["loc"] for e in error.errors())
+    return problem(422, BAD_HISTORY if in_history else BAD_QUESTION)
 
 
 @app.get("/devices", response_model=list[Device], responses={500: {"model": Problem}})
@@ -102,7 +117,8 @@ def ask(body: Question, request: Request):
     try:
         with connect() as conn:
             kind, text, pages, danger, _ = find_answer(
-                state.openai, state.gemini, conn, USER_EMAIL, body.question, wait=False)
+                state.openai, state.gemini, conn, USER_EMAIL, body.question, wait=False,
+                history=[(turn.question, turn.reply) for turn in body.history])
     except Busy as error:
         return problem(503, BUSY, SAFETY if error.danger else None)
     except Exception as error:
