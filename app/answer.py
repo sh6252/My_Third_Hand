@@ -15,7 +15,7 @@ from openai import OpenAI, OpenAIError, RateLimitError
 from pydantic import BaseModel
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "db"))
-from embed_chunks import as_query, embed, gemini_client  # noqa: E402
+from embed_chunks import as_query, embed, gemini_client, is_daily_limit  # noqa: E402
 from load_chunks import ENV_FILE, connect  # noqa: E402
 
 MODEL = "gpt-6.1-terra"
@@ -97,11 +97,13 @@ SEARCH = """
 
 
 class Busy(Exception):
-    """A rate limit was reached. Trying again in a minute should help."""
+    """A limit was reached. Trying again helps in a minute, or tomorrow if daily is True."""
 
-    def __init__(self, danger=False):
-        super().__init__("rate limit reached")
+    def __init__(self, danger=False, daily=False):
+        super().__init__("daily limit reached, try again tomorrow" if daily
+                         else "rate limit reached, try again in a minute")
         self.danger = danger
+        self.daily = daily
 
 
 class Reply(BaseModel):
@@ -254,7 +256,7 @@ def find_answer(client, gemini, conn, email, question, vector=None, model=MODEL,
             client, question, devices, chunks, model, history)
     except (RateLimitError, errors.APIError) as error:
         if is_busy(error):
-            raise Busy() from error
+            raise Busy(daily=is_daily_limit(error)) from error
         raise
 
     second = kind == "not_found"
@@ -268,7 +270,7 @@ def find_answer(client, gemini, conn, email, question, vector=None, model=MODEL,
                 danger = danger or again
         except Exception as error:       # the first reply is still valid
             if is_busy(error):
-                raise Busy(danger) from error
+                raise Busy(danger, is_daily_limit(error)) from error
             print(f"second search failed: {type(error).__name__}", file=sys.stderr)
     return kind, text, pages, danger, second
 

@@ -21,7 +21,7 @@ DIMENSIONS = 1536  # must match the embedding column in schema.sql
 BATCH_SIZE = 20
 PIECE_SIZE = 600  # characters; longer chunks are also searched by their pieces
 MIN_PIECE = 30
-LIMIT_WAIT = 60  # seconds; the free tier allows 100 texts per minute
+LIMIT_WAIT = 60  # seconds; the free tier allows 100 texts per minute and 1,000 per day
 LIMIT_RETRIES = 2
 
 
@@ -41,10 +41,17 @@ def as_document(text):
     return f"title: none | text: {text}"
 
 
+def is_daily_limit(error):
+    """Waiting a minute does not help when the limit of the whole day is used up."""
+    return (isinstance(error, errors.APIError) and error.code == 429
+            and "PerDay" in str(error.details))
+
+
 def embed(client, texts, wait=True):
     """Return one vector per text, in the same order.
 
     With wait=False a rate limit raises at once, for when a user is waiting.
+    The daily limit always raises at once.
     """
     for attempt in range(LIMIT_RETRIES + 1):
         try:
@@ -56,7 +63,8 @@ def embed(client, texts, wait=True):
             )
             break
         except errors.APIError as error:
-            if error.code != 429 or not wait or attempt == LIMIT_RETRIES:
+            if (error.code != 429 or not wait or attempt == LIMIT_RETRIES
+                    or is_daily_limit(error)):
                 raise
             print(f"Gemini rate limit reached, waiting {LIMIT_WAIT} seconds")
             time.sleep(LIMIT_WAIT)
@@ -101,6 +109,11 @@ def embed_pieces(client, conn):
     return added
 
 
+def failure(error):
+    when = " tomorrow (the daily limit is used up)" if is_daily_limit(error) else ""
+    return f"Gemini request failed: {error.code} {error.status}. Run again without --all{when}. "
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--all", action="store_true", help="replace existing embeddings")
@@ -121,8 +134,7 @@ def main():
             try:
                 vectors = embed(client, [as_document(text) for _, text in batch])
             except errors.APIError as error:
-                sys.exit(f"Gemini request failed: {error.code} {error.status}. "
-                         f"{start} of {len(rows)} chunks were saved, run again without --all")
+                sys.exit(failure(error) + f"{start} of {len(rows)} chunks were saved")
             with conn.cursor() as cur:
                 cur.executemany(
                     "UPDATE chunks SET embedding = %s::vector WHERE id = %s",
@@ -132,8 +144,7 @@ def main():
         try:
             added = embed_pieces(client, conn)
         except errors.APIError as error:
-            sys.exit(f"Gemini request failed: {error.code} {error.status}. "
-                     "Some pieces are missing, run again without --all")
+            sys.exit(failure(error) + "Some pieces are missing")
     print(f"embedded {len(rows)} chunks and {added} pieces")
 
 

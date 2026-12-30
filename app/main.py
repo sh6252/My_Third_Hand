@@ -23,6 +23,7 @@ MAX_TURNS = 5
 BAD_QUESTION = f"כדאי לכתוב שאלה, עד {MAX_QUESTION} תווים."
 BAD_HISTORY = "לא ניתן להמשיך את השיחה הזו, כדאי לכתוב את השאלה מחדש."
 BUSY = "יש עומס כרגע, כדאי לנסות שוב בעוד דקה."
+DAILY_LIMIT = "המכסה היומית נגמרה, כדאי לנסות שוב מחר."
 FAILED = "יש תקלה כרגע, כדאי לנסות שוב מאוחר יותר."
 
 log = logging.getLogger("uvicorn.error")
@@ -120,7 +121,7 @@ def ask(body: Question, request: Request):
                 state.openai, state.gemini, conn, USER_EMAIL, body.question, wait=False,
                 history=[(turn.question, turn.reply) for turn in body.history])
     except Busy as error:
-        return problem(503, BUSY, SAFETY if error.danger else None)
+        return problem(503, DAILY_LIMIT if error.daily else BUSY, SAFETY if error.danger else None)
     except Exception as error:
         return failed(error)
     return Answer(type=kind, text=text, safety=SAFETY if danger else None,
