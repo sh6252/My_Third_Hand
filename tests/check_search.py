@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT / "db"))
 from embed_chunks import embed, openai_client  # noqa: E402
 from load_chunks import connect  # noqa: E402
 
-TOP_K = (3, 6)
+TOP_K = (3, 6, 8)
 
 SEARCH = """
     SELECT c.page, c.text, 1 - (v.embedding <=> %(vector)s::vector) AS score
