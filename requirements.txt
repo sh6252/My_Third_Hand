@@ -1,0 +1,15 @@
+# Checked with Python 3.14 on Windows.
+fastapi==0.141.1
+google-genai==2.20.0
+httpx==0.28.1
+openai==3.76.1
+pillow==13.0.0
+psycopg[binary]==3.3.11
+pydantic==2.13.4
+pymupdf==2.3
+pytesseract==0.3.13
+python-dotenv==1.2.3
+python-multipart==0.0.32
+starlette==1.6.0
+streamlit==1.69.0
+uvicorn==0.52.4
