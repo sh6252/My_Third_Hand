@@ -25,6 +25,10 @@ JUNK = [r"\b\d{4}-\d{2}-\d{2}\b", r"\b\d{1,2}:\d{2}:\d{2}\b",
              r"^Untitled-\d+.*"]                      # שם קובץ של תוכנת העימוד
 MIN_CHUNK = 30                                    # קטע קצר מזה לא עומד בפני עצמו
 SHORT_ROW = 100                                   # שורות טבלה קצרות מזה מתאחדות לקטע אחד
+MIN_GUTTER = 8                                    # הרווח הקטן ביותר בין שני טורים
+COLUMN_FILL = 0.7                                 # שורה בטור ממלאת כמעט את כולו, ותא בטבלה לא
+MAX_ROW = 100                                     # המרחק הגדול ביותר בין שני קווים בטבלה
+REGION = 10_000                                   # מפריד בין אזורים במיקום לפי סדר הקריאה
 OCR_DPI = 300
 OCR_MIN_CONFIDENCE = 30                           # מתחת לזה נשמרות רק מילים שנראות אמיתיות
 
@@ -129,7 +133,7 @@ def lines_of(text):
 
 def shape(line):
     """שורה בלי המספרים, כדי ש"עמוד 3" ו"עמוד 4" ייחשבו אותה שורה."""
-    return re.sub(r"\d+", "#", line)
+    return re.sub(r"\s+", "", re.sub(r"\d+", "#", line))      # הרווחים משתנים בין קריאה לקריאה
 
 
 def repeated_edge_lines(pages):
@@ -137,20 +141,32 @@ def repeated_edge_lines(pages):
     count = Counter()
     for lines in pages:
         count.update({shape(l) for l in lines[:2] + lines[-4:]})
-    return {s for s, n in count.items() if n >= max(3, 0.3 * len(pages))}
+    # שורה בלי אותיות יכולה להיות תא בטבלה. מספר העמוד עצמו נמחק ב-clean
+    return {s for s, n in count.items()
+            if n >= max(3, 0.3 * len(pages)) and re.search(r"[^\W\d_]", s)}
 
 
-def clean(text, repeated):
+def clean(text, repeated, page_number=None):
+    """מנקה טקסט. page_number: המספר המודפס, כשהטקסט מגיע לראש העמוד או לתחתיתו."""
     text = re.sub(r" +([.,])(?=[א-ת])", r"\1 ", text)
-    keep = []
-    for line in lines_of(text):
+    keep, lines = [], lines_of(text)
+    for i, line in enumerate(lines):
         if shape(line) in repeated:
+            continue
+        at_edge = i < 2 or i >= len(lines) - 6
+        if at_edge and page_number is not None and lone_number(line) == page_number:
             continue
         for pattern in JUNK:
             line = re.sub(pattern, "", line).strip()
-        if line and not re.fullmatch(r"\d{1,3}", line):          # מספר עמוד בודד
+        if line:
             keep.append(line)
     return "\n".join(keep)
+
+
+def lone_number(line):
+    """המספר שבשורה, אם אין בה שום דבר אחר חוץ מסימנים. אחרת None."""
+    m = re.fullmatch(r"[^\w:\-]{0,8}(\d{1,3})[^\w:\-]{0,8}", line)
+    return int(m.group(1)) if m else None
 
 
 def printed_numbers(pages):
@@ -171,11 +187,14 @@ def printed_numbers(pages):
 
 
 # ---------- כותרות ----------
-def text_rows(page):
-    """שורות העמוד עם פרטי הגופן. טקסט מאונך (לשוניות בשוליים) לא נכלל."""
+def text_rows(page, box=None):
+    """שורות העמוד, או מלבן בתוכו, עם פרטי הגופן. טקסט מאונך (לשוניות בשוליים) לא נכלל."""
     spans = [s for block in page.get_text("dict")["blocks"] for line in block.get("lines", [])
              if abs(line["dir"][0]) > 0.9 for s in line["spans"] if s["text"].strip()]
     middle = lambda s: (s["bbox"][1] + s["bbox"][3]) / 2
+    if box:
+        spans = [s for s in spans if box[1] <= middle(s) < box[3]
+                 and box[0] <= (s["bbox"][0] + s["bbox"][2]) / 2 < box[2]]
     rows = []
     for s in sorted(spans, key=middle):
         if rows and abs(middle(s) - middle(rows[-1][0])) < 4:
@@ -197,21 +216,20 @@ def heading_title(row):
     return re.sub(r"^([והבכלמש]) (?=[א-ת]{2})", r"\1", title)     # "ה מיקסר" -> "המיקסר"
 
 
-def find_headings(page):
+def find_headings(page, box=None):
     """מחזיר (גובה עליון, גובה תחתון, גודל, נוסח) לכל כותרת: שורה גדולה ומודגשת משאר העמוד.
 
     גודל האותיות אמין גם כשהטקסט עצמו משובש. בחוברת סרוקה אין מידע כזה, והרשימה ריקה.
     """
-    rows = text_rows(page)
     sizes = Counter()
-    for row in rows:
+    for row in text_rows(page):
         for s in row:
             sizes[round(s["size"])] += len(s["text"].strip())
     if not sizes:
         return []
     body = sizes.most_common(1)[0][0]        # הגודל הנפוץ בעמוד: טקסט רגיל
     found = []
-    for row in rows:
+    for row in text_rows(page, box):
         text = " ".join(s["text"].strip() for s in row)
         smallest = min(s["size"] for s in row)
         bold = any("bold" in s["font"].lower() for s in row)
@@ -222,15 +240,128 @@ def find_headings(page):
     return found
 
 
-def sections(page):
-    """מחלק את העמוד למלבנים, אחד לכל נושא. כותרות צמודות נשארות יחד."""
-    cuts, previous = [0], None
-    for top, bottom, _, _ in find_headings(page):
+def sections(page, region):
+    """מחלק אזור בעמוד למלבנים, אחד לכל נושא. כותרות צמודות נשארות יחד."""
+    x0, y0, x1, y1 = region
+    cuts, previous = [y0], None
+    for top, bottom, _, _ in find_headings(page, region):
         if previous is None or top - previous > 22:
-            cuts.append(top - 2)
+            cuts.append(max(y0, top - 2))
         previous = bottom
-    cuts.append(page.rect.height)
-    return [(0, a, page.rect.width, b) for a, b in zip(cuts, cuts[1:])]
+    cuts.append(y1)
+    return [(x0, a, x1, b) for a, b in zip(cuts, cuts[1:])]
+
+
+# ---------- טורים ----------
+def find_gutter(page, box):
+    """מחזיר את אמצע הרווח שבין שני טורים של טקסט רץ, או None כשאין טורים.
+
+    בטור רוב השורות ממלאות את הרוחב. בטבלה התאים קצרים, ולכן היא לא נחשבת לטורים.
+    """
+    rows = text_rows(page, box)
+    spans = sorted((s["bbox"][0], s["bbox"][2]) for row in rows for s in row)
+    if not spans:
+        return None
+    left, right = spans[0][0], max(end for _, end in spans)
+    gaps, reached = [], left
+    for start, end in spans:
+        if start - reached >= MIN_GUTTER and 0.35 < ((start + reached) / 2 - left) / (right - left) < 0.65:
+            gaps.append((start - reached, reached, start))
+        reached = max(reached, end)
+    if not gaps:
+        return None
+    _, a, b = max(gaps)
+    for start, end in ((left, a), (b, right)):
+        lines = [(min(s["bbox"][0] for s in side), max(s["bbox"][2] for s in side)) for row in rows
+                 if (side := [s for s in row if start <= s["bbox"][0] and s["bbox"][2] <= end])]
+        if len(lines) < 2:
+            return None
+        # הקצה השני בגודלו: שורה אחת חריגה, כמו מספר עמוד בשוליים, לא קובעת את הרוחב
+        width = sorted(x for _, x in lines)[-2] - sorted(x for x, _ in lines)[1]
+        widths = sorted(b - a for a, b in lines)
+        if widths[len(widths) * 3 // 4] < COLUMN_FILL * width:
+            return None
+    return (a + b) / 2
+
+
+def full_rules(page):
+    """הגבהים של קווים מאוזנים שחוצים את כל רוחב הטקסט."""
+    spans = [s["bbox"] for row in text_rows(page) for s in row]
+    if not spans:
+        return []
+    width = max(b[2] for b in spans) - min(b[0] for b in spans)
+    lengths = Counter()
+    for d in page.get_drawings():
+        if d["rect"].height < 2:
+            lengths[round(d["rect"].y0)] += d["rect"].width
+    return sorted(y for y, length in lengths.items() if length > 0.8 * width)
+
+
+def ruled_tables(rules):
+    """שלושה קווים צפופים או יותר הם טבלה. מחזיר (קו עליון, קו תחתון) לכל אחת."""
+    tables, run = [], []
+    for y in [*rules, float("inf")]:
+        if run and y - run[-1] > MAX_ROW:
+            if len(run) >= 3:
+                tables.append((run[0], run[-1]))
+            run = []
+        run.append(y)
+    return tables
+
+
+def heading_breaks(page):
+    """הגבהים של כותרות שמתחילות נושא לכל רוחב העמוד.
+
+    כותרת כזו עומדת לבדה בגובה שלה. מתחתיה יש טקסט גם בצד השני, או שהטור שלה נגמר הרבה
+    לפני תחתית העמוד (טור שהטקסט ממשיך ממנו לטור הבא מתמלא עד הסוף).
+    """
+    rows = text_rows(page)
+    boxes = [s["bbox"] for row in rows for s in row]
+    if not boxes:
+        return []
+    middle = (min(b[0] for b in boxes) + max(b[2] for b in boxes)) / 2
+    pictures = [tuple(i["bbox"]) for i in page.get_image_info()]
+    pictures += [tuple(d["rect"]) for d in page.get_drawings() if d["rect"].height >= 2]
+    breaks = []
+    for x0, x1 in ((0, middle), (middle, page.rect.width)):
+        other = [b for b in boxes + pictures if not x0 <= (b[0] + b[2]) / 2 < x1]
+        below = [b for b in boxes if not x0 <= (b[0] + b[2]) / 2 < x1]
+        own_end = max((b[3] for b in boxes if x0 <= (b[0] + b[2]) / 2 < x1), default=0)
+        not_full = own_end < 0.85 * page.rect.height
+        for top, bottom, _, _ in find_headings(page, (x0, 0, x1, page.rect.height)):
+            alone = not any(b[1] < bottom + 6 and b[3] > top - 6 for b in other)
+            if alone and (not_full or any(b[1] > bottom for b in below)):
+                breaks.append(top - 2)
+    return breaks
+
+
+def regions(page):
+    """מחלק את העמוד לאזורים לפי סדר הקריאה: הטור הימני ואחריו השמאלי.
+
+    עמוד בלי טורים הוא אזור אחד.
+    """
+    width, height = page.rect.width, page.rect.height
+    rules = full_rules(page)
+    tables = ruled_tables(rules)
+    in_table = lambda y: any(a < y < b for a, b in tables)       # טבלה לא נחתכת באמצע
+    cuts = sorted({0, height, *(y for y in rules + heading_breaks(page) if not in_table(y))})
+    found, start = [], 0                     # start: תחילת החלק שעוד אין בו טורים
+    for y0, y1 in zip(cuts, cuts[1:]):
+        gutter = None if (y0, y1) in tables else find_gutter(page, (0, y0, width, y1))
+        if gutter:
+            if y0 > start:
+                found.append((0, start, width, y0))
+            found += [(gutter, y0, width, y1), (0, y0, gutter, y1)]
+            start = y1
+    if start < height:
+        found.append((0, start, width, height))
+    return found
+
+
+def headings_in_order(page):
+    """הכותרות לפי סדר הקריאה. הגובה כולל את מספר האזור, כדי שאפשר יהיה להשוות."""
+    return [(i * REGION + top, bottom, size, title) for i, region in enumerate(regions(page))
+            for top, bottom, size, title in find_headings(page, region)]
 
 
 def join_short(pieces):
@@ -260,7 +391,7 @@ def find_chapters(doc, numbers):
 
     כותרת של פרק: בגודל הגדול ביותר שחוזר בכמה עמודים, או גדולה ממנו.
     """
-    headings = [(number, *h) for number, page in zip(numbers, doc) for h in find_headings(page)]
+    headings = [(number, *h) for number, page in zip(numbers, doc) for h in headings_in_order(page)]
     pages_of = {}
     for number, _, _, size, _ in headings:
         pages_of.setdefault(round(size, 1), set()).add(number)
@@ -272,8 +403,10 @@ def find_chapters(doc, numbers):
 
 
 def first_row_top(page, box_top):
-    """הגובה של שורת הטקסט הראשונה מתחת לגובה נתון."""
-    tops = [min(s["bbox"][1] for s in row) for row in text_rows(page)]
+    """הגובה של שורת הטקסט הראשונה מתחת לגובה נתון, באותו אזור."""
+    index = int(box_top // REGION)
+    tops = [index * REGION + min(s["bbox"][1] for s in row)
+            for row in text_rows(page, regions(page)[index])]
     return min((t for t in tops if t >= box_top), default=box_top)
 
 
@@ -335,19 +468,43 @@ def drop_foreign(found):
     return [f for f in found if hebrew(f[2]) or letters(f[2]) < 20]
 
 
-def page_chunks(page, read, repeated):
-    """מחזיר (גובה, טקסט) לכל קטע בעמוד."""
+def topics(page):
+    """מחזיר (מיקום, מלבנים) לכל נושא. נושא שממשיך לטור הבא הוא כמה מלבנים."""
+    found = []
+    for i, region in enumerate(regions(page)):
+        headings = find_headings(page, region)
+        first = min((min(s["bbox"][1] for s in row) for row in text_rows(page, region)), default=None)
+        for number, box in enumerate(sections(page, region)):
+            if box[3] - box[1] < 1:
+                continue
+            # אזור שלא מתחיל בכותרת ממשיך את הנושא הקודם
+            starts = number > 0 or (headings and first is not None and headings[0][0] <= first + 1)
+            if found and not starts:
+                found[-1][1].append(box)
+            else:
+                found.append((i * REGION + box[1], [box]))
+    return found
+
+
+def page_chunks(page, read, repeated, page_number):
+    """מחזיר (מיקום, טקסט) לכל קטע בעמוד."""
     grid = find_table(page)
     if not grid:
-        boxes = sections(page)
-        texts = [read(box) for box in boxes] if len(boxes) > 1 else [read()]
+        parts = topics(page)
+        whole = len(parts) == 1 and len(parts[0][1]) == 1
+
+        def cleaned(box):
+            edge = box[1] <= 0 or box[3] >= page.rect.height
+            return clean(read() if whole else read(box), repeated, page_number if edge else None)
+
         # תקלות שמסומנות בכותרת "בעיה" הופכות לקטעים נפרדים
-        return join_short([(box[1], piece) for box, text in zip(boxes, texts) for piece in
-                           re.split(r"\n(?=בעיה[^א-ת\n]*\n)", clean(text, repeated))])
+        return join_short([(top, piece) for top, boxes in parts for piece in
+                           re.split(r"\n(?=בעיה[^א-ת\n]*\n)",
+                                    "\n".join(filter(None, map(cleaned, boxes))))])
 
     top, bottom = grid[0][0][1], max(row[0][3] for row in grid)
     width, height = page.rect.width, page.rect.height
-    outside = [(y0, clean(read((0, y0, width, y1)), repeated))      # טקסט מעל ומתחת לטבלה
+    outside = [(y0, clean(read((0, y0, width, y1)), repeated, page_number))  # טקסט מעל ומתחת לטבלה
                for y0, y1 in ((0, top), (bottom, height)) if y1 - y0 > 10]
 
     cells = [[clean(read(box), set()).replace("\n", " ") for box in row] for row in grid]
@@ -355,7 +512,7 @@ def page_chunks(page, read, repeated):
     # תאים מאוחדים גורמים לאותו טקסט ארוך לחזור בכמה שורות. אז הטבלה לא אמינה
     long_cells = [c[:80] for row in body for c in row if len(c) > 80]
     if len(long_cells) != len(set(long_cells)) or any(len(h) > 60 for h in header):
-        return [(0, clean(read(), repeated))]
+        return [(0, clean(read(), repeated, page_number))]
     rows = []
     for boxes, row in zip(grid[1:], body):
         if sum(bool(c) for c in row) >= 2:
@@ -392,7 +549,7 @@ def main():
         for n, page in enumerate(doc, 1):
             read = reader(n)
             cached = lambda box=None, n=n, read=read: full[n - 1] if box is None else read(box)
-            for top, text in page_chunks(page, cached, repeated):
+            for top, text in page_chunks(page, cached, repeated, numbers[n - 1]):
                 if len(text) >= MIN_CHUNK:
                     found.append((numbers[n - 1], first_row_top(page, top), text))
 
