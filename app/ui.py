@@ -124,7 +124,15 @@ STYLE = """
     border: 2px solid #30aba4; border-radius: 50%; background: #fe9431 center / cover;
     color: #ffffff;
 }
-.st-key-profile button:is(:hover, :focus-visible) { border-color: #fe9431; color: #ffffff; }
+.st-key-profile button:is(:hover, :focus-visible, [aria-expanded="true"]) {
+    border-color: #fe9431; background-color: #fe9431; color: #ffffff;
+}
+.st-key-profile button div[aria-hidden="true"] { display: none; }     /* the arrow */
+/* The window that opens under the picture. */
+[data-testid="stPopoverBody"] { direction: rtl; border-radius: 20px; width: 19rem; min-width: 0; }
+[data-testid="stPopoverBody"] [data-testid="stText"] {
+    direction: ltr; text-align: right; overflow-wrap: anywhere;
+}
 /* The name is only for screen readers. */
 .st-key-profile button [data-testid="stMarkdownContainer"] { position: absolute; opacity: 0; }
 [data-testid="stToolbar"] { margin-right: 4rem; }   /* room for the picture */
@@ -162,6 +170,7 @@ def update_cookie():
     """Ask the browser to save the login, or to delete it. page.py answers this address."""
     token = st.session_state.pop("new_cookie", None)
     if token is None:
+        st.empty()                       # keeps the place, or an open profile window would close
         return
     options = {"method": "POST" if token else "DELETE", "headers": {"X-Third-Hand": "1"}}
     if token:
@@ -266,23 +275,28 @@ def save_picture(uploaded):
     return True
 
 
-@st.dialog("החשבון שלי")
-def account_dialog():
+def show_account():
+    """The content of the small window under the profile picture."""
     with st.container(gap=None):
         st.caption("נכנסת עם האימייל")
         st.text(st.session_state.user["email"])         # markdown would turn it into a link
-    uploaded = st.file_uploader(
-        f"תמונת פרופיל: PNG או JPG, עד {MAX_PICTURE_MB} מגה", type=["png", "jpg", "jpeg"],
-        max_upload_size=MAX_PICTURE_MB)
-    if uploaded:
-        if save_picture(uploaded):
-            st.rerun()                                  # closes the window
-        st.warning(BAD_PICTURE)
-    if profile_file().exists():
-        st.image(profile_picture(), width=96)
-        if st.button("הסרת התמונה"):
+    exists = profile_file().exists()
+    # A new key after every change closes this part and empties the upload box.
+    changes = st.session_state.setdefault("picture_changes", 0)
+    with st.expander("החלפה או הסרה של התמונה" if exists else "הוספת תמונה",
+                     key=f"picture_{changes}"):
+        uploaded = st.file_uploader(
+            f"PNG או JPG, עד {MAX_PICTURE_MB} מגה", type=["png", "jpg", "jpeg"],
+            max_upload_size=MAX_PICTURE_MB, key=f"picture_file_{changes}")
+        changed = bool(uploaded) and save_picture(uploaded)
+        if uploaded and not changed:
+            st.warning(BAD_PICTURE)
+        if exists and st.button("הסרת התמונה", width="stretch"):
             profile_file().unlink(missing_ok=True)
-            st.rerun()
+            changed = True
+    if changed:
+        st.session_state.picture_changes += 1
+        st.rerun()
     if st.button("התנתקות", icon=":material/logout:", width="stretch", key="log_out"):
         log_out()
         st.rerun()
@@ -299,11 +313,12 @@ def show_profile_button():
     picture = profile_picture()
     icon = USER_AVATAR if picture == USER_AVATAR else None
     with st.container(key="profile"):
+        with st.popover("החשבון שלי", icon=icon):
+            show_account()
+        # After the button: an element that comes and goes before it would close the window.
         if icon is None:
             st.html(f"<style>.st-key-profile button "
                     f"{{ background-image: url({as_address(picture)}); }}</style>")
-        if st.button("החשבון שלי", icon=icon):
-            account_dialog()
 
 
 def show_welcome():
