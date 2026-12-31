@@ -1,6 +1,6 @@
 """Check conversations of a user who owns two appliances of the same type.
 
-Usage: python tests/check_same_type.py --email demo@example.com
+Usage: python -m tests.check_same_type --email demo@example.com
 
 Copies the user's fridge twice to a temporary user and changes a few numbers in the second
 copy, so the answer shows which manual it came from. The temporary user is deleted at the end.
@@ -10,14 +10,11 @@ import argparse
 import sys
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 from typing import NamedTuple
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "app"))
-from answer import SAFETY, find_answer, openai_client  # noqa: E402
-from embed_chunks import gemini_client  # noqa: E402
-from load_chunks import connect, get_user  # noqa: E402
+from backend.answer import SAFETY, find_answer, openai_client
+from backend.embed_chunks import gemini_client
+from backend.load_chunks import connect, get_user
 
 TYPE = "מקרר"
 FIRST, SECOND = "המקרר במטבח", "המקרר במרתף"

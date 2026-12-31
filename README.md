@@ -51,14 +51,12 @@ A Hebrew RAG assistant for home appliance faults. It answers only from the appli
 
 לקליטת חוברות צריך גם [Poppler](https://github.com/oschwartz10612/poppler-windows/releases), ב-PATH או בתיקייה `Sources/poppler`. לחוברות סרוקות צריך את [Tesseract](https://github.com/UB-Mannheim/tesseract/wiki) עם השפה העברית.
 
-1. יוצרים בתיקייה הראשית קובץ `.env`, ובוחרים בו סיסמה למסד הנתונים:
+1. מעתיקים את קובץ הדוגמה לקובץ `.env`, וממלאים בו את המפתחות וסיסמה למסד הנתונים (כל סיסמה שתבחרו):
 
 </div>
 
-```
-OPENAI_API_KEY=...
-GEMINI_API_KEY=...
-POSTGRES_PASSWORD=...
+```powershell
+Copy-Item .env.example .env
 ```
 
 <div dir="rtl">
@@ -91,9 +89,9 @@ powershell -ExecutionPolicy Bypass -File .\start.ps1
 
 | תיקייה | מה יש בה |
 |---|---|
-| `Sources` | חילוץ הטקסט מהחוברות |
-| `db` | הטבלאות, הכנסת קטעים ויצירת וקטורים |
-| `app` | השרת (FastAPI), התשובות, ההתחברות והדף (Streamlit) |
+| `backend` | השרת (FastAPI): חילוץ הטקסט מהחוברות, וקטורים, חיפוש, תשובות והתחברות |
+| `frontend` | הדף (Streamlit), הלוגו והגופן. פונה לשרת בכתובות HTTP |
+| `db` | הטבלאות (SQL) |
 | `tests` | שאלות הבדיקה והסקריפטים שמריצים אותן |
 
 ## מגבלות

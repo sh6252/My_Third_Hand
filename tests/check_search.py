@@ -1,6 +1,6 @@
 """Measure retrieval on the test questions. Changes nothing in the database.
 
-Usage: python tests/check_search.py --email demo@example.com [--details]
+Usage: python -m tests.check_search --email demo@example.com [--details]
 
 For each expected chunk, prints its place in the results. A chunk counts only
 if both the page and the text match, because one page can hold many faults.
@@ -10,10 +10,10 @@ import json
 import sys
 from pathlib import Path
 
+from backend.embed_chunks import as_query, embed, gemini_client
+from backend.load_chunks import connect
+
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "db"))
-from embed_chunks import as_query, embed, gemini_client  # noqa: E402
-from load_chunks import connect  # noqa: E402
 
 TOP_K = (3, 6, 8)
 

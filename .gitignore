@@ -1,6 +1,4 @@
 .env
-Sources/poppler/
-Sources/*.pdf
-Sources/chunks_*
+Sources/
 uploads/
 __pycache__/

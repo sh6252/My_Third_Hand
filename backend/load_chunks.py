@@ -1,6 +1,6 @@
 """Load the chunks of one manual into the database.
 
-Usage: python db/load_chunks.py Sources/chunks_fridge.jsonl --email demo@example.com
+Usage: python -m backend.load_chunks Sources/chunks_fridge.jsonl --email demo@example.com
 
 The user and the device are created if missing. Running again replaces the
 device's chunks, including their embeddings.

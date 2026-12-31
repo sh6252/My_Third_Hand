@@ -1,6 +1,6 @@
-"""Chat page for the appliance assistant. The API server (main.py) must be running.
+"""Chat page for the appliance assistant. The API server (backend/main.py) must be running.
 
-Usage: python -m streamlit run app/page.py
+Usage: python -m streamlit run frontend/page.py
 """
 import base64
 import io
@@ -14,7 +14,7 @@ import httpx
 import streamlit as st
 from PIL import Image, ImageDraw, ImageOps
 
-from code_version import code_version
+from backend.code_version import code_version
 
 API_URL = os.environ.get("API_URL", "http://127.0.0.1:8000")
 MAX_QUESTION = 500                       # same limits as the server

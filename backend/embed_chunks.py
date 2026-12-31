@@ -1,6 +1,6 @@
 """Create Gemini embeddings for chunks that do not have one yet.
 
-Usage: python db/embed_chunks.py [--all]
+Usage: python -m backend.embed_chunks [--all]
 
 A long chunk covers several subjects, so its small pieces also get embeddings.
 Running again sends only what has no embedding yet, so nothing is sent twice.
@@ -14,7 +14,7 @@ from dotenv import dotenv_values
 from google import genai
 from google.genai import errors, types
 
-from load_chunks import ENV_FILE, connect
+from backend.load_chunks import ENV_FILE, connect
 
 MODEL = "gemini-embedding-2"
 DIMENSIONS = 1536  # must match the embedding column in schema.sql

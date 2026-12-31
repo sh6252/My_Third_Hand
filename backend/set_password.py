@@ -1,17 +1,15 @@
 """Set or replace the password of an existing user, and log this user out everywhere.
 
-Usage: python app/set_password.py --email demo@example.com
+Usage: python -m backend.set_password --email demo@example.com
 
 The password is typed twice and is not shown on the screen.
 """
 import argparse
 import sys
 from getpass import getpass
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "db"))
-from auth import MAX_PASSWORD, MIN_PASSWORD, hash_password, plain_email  # noqa: E402
-from load_chunks import connect  # noqa: E402
+from backend.auth import MAX_PASSWORD, MIN_PASSWORD, hash_password, plain_email
+from backend.load_chunks import connect
 
 
 def main():

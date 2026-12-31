@@ -1,6 +1,6 @@
 """API server for the appliance assistant.
 
-Usage: python -m uvicorn main:app --app-dir app
+Usage: python -m uvicorn backend.main:app
 Then open http://127.0.0.1:8000/docs to try it in the browser.
 """
 import logging
@@ -20,12 +20,13 @@ from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field, StringConstraints
 
-from answer import SAFETY, Busy, find_answer, openai_client, user_devices
-from auth import (MAX_PASSWORD, MIN_PASSWORD, WAIT_MINUTES, TooManyAttempts, User, check_login,
-                  end_session, plain_email, register, session_user, start_session)
-from code_version import code_version
-from embed_chunks import embed_pieces, embed_whole, gemini_client, is_daily_limit
-from load_chunks import connect, read_chunks, replace_chunks
+from backend.answer import SAFETY, Busy, find_answer, openai_client, user_devices
+from backend.auth import (MAX_PASSWORD, MIN_PASSWORD, WAIT_MINUTES, TooManyAttempts, User,
+                          check_login, end_session, plain_email, register, session_user,
+                          start_session)
+from backend.code_version import code_version
+from backend.embed_chunks import embed_pieces, embed_whole, gemini_client, is_daily_limit
+from backend.load_chunks import connect, read_chunks, replace_chunks
 
 MAX_QUESTION = 500
 MAX_REPLY = 2000
@@ -39,7 +40,7 @@ EMAIL_TAKEN = "כבר יש חשבון עם האימייל הזה."
 BAD_ACCOUNT = (f"כדאי לכתוב כתובת אימייל תקינה וסיסמה של {MIN_PASSWORD} "
                f"עד {MAX_PASSWORD} תווים.")
 BAD_HISTORY = "לא ניתן להמשיך את השיחה הזו, כדאי לכתוב את השאלה מחדש."
-EXTRACT = Path(__file__).resolve().parent.parent / "Sources" / "extract.py"
+EXTRACT = Path(__file__).with_name("extract.py")
 EXTRACT_TIMEOUT = 30 * 60                # seconds; a long scanned manual is slow to read
 MAX_PDF_MB = 50
 BAD_DEVICE = "כדאי לצרף קובץ PDF ולמלא סוג מכשיר ודגם, עד 100 תווים בכל שדה."

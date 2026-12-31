@@ -43,7 +43,7 @@ if (Test-Port 8000) {
     Write-Host 'פורט 8000 כבר בשימוש, כנראה השרת כבר פועל. לא הפעלתי אותו שוב.'
 } else {
     Write-Host 'מפעיל את השרת...'
-    Open-Window 'Server' 'python -m uvicorn main:app --app-dir app'
+    Open-Window 'Server' 'python -m uvicorn backend.main:app'
     if (-not (Wait-Address $api)) {
         Write-Host 'השרת לא עלה. הסיבה כתובה בחלון שלו.'
         exit 1
@@ -55,7 +55,7 @@ if (Test-Port 8501) {
 } else {
     Write-Host 'מפעיל את הדף...'
     # A fixed port: otherwise Streamlit moves to another one without a warning.
-    Open-Window 'Page' 'python -m streamlit run app/page.py --server.port 8501'
+    Open-Window 'Page' 'python -m streamlit run frontend/page.py --server.port 8501'
     if (-not (Wait-Address $page)) {
         Write-Host 'הדף לא עלה. הסיבה כתובה בחלון שלו.'
         exit 1

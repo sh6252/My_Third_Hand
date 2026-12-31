@@ -1,6 +1,6 @@
 """שלב 1: הופך כל חוברת PDF לקטעים. אין כאן שום דבר שמותאם לחוברת מסוימת.
 
-הרצה:  python extract.py manual.pdf --device מקרר --model "Samsung RT58"
+הרצה:  python backend/extract.py manual.pdf --device מקרר --model "Samsung RT58"
 תוצאה: chunks_manual.jsonl (לתוכנה) ו-chunks_manual.txt (לקריאה שלך)
 """
 import argparse
@@ -18,7 +18,7 @@ from statistics import median
 import pymupdf
 
 # התוכנות החיצוניות לא מוגדרות ב-PATH הקבוע, לכן מוסיפים את התיקיות שלהן אם הן קיימות
-for folder in (Path(__file__).resolve().parent / "poppler" / "Library" / "bin",
+for folder in (Path(__file__).resolve().parent.parent / "Sources" / "poppler" / "Library" / "bin",
                Path("C:/Program Files/Tesseract-OCR")):
     if folder.is_dir():
         os.environ["PATH"] = f"{folder}{os.pathsep}{os.environ['PATH']}"

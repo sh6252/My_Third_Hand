@@ -1,20 +1,19 @@
 """Run the test questions through the answer models and print the answers.
 
-Usage: python tests/check_answers.py gpt-6-luna gpt-6.1-terra --email demo@example.com
+Usage: python -m tests.check_answers gpt-6-luna gpt-6.1-terra --email demo@example.com
 
 Checks automatically only the reply type and the page. Read the text yourself.
 """
 import argparse
 import json
-import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from backend.answer import answer_question, openai_client
+from backend.embed_chunks import as_query, embed, gemini_client
+from backend.load_chunks import connect
+
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "app"))
-from answer import answer_question, openai_client  # noqa: E402
-from embed_chunks import as_query, embed, gemini_client  # noqa: E402
-from load_chunks import connect  # noqa: E402
 
 
 def check(question, kind, pages):

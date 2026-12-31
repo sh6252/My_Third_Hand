@@ -1,6 +1,6 @@
 """Start the chat page (ui.py), with an address that keeps the login in the browser.
 
-Usage: python -m streamlit run app/page.py
+Usage: python -m streamlit run frontend/page.py
 
 The page itself cannot save a cookie. This address saves one that scripts cannot read, so a
 refresh does not log out.
@@ -11,7 +11,7 @@ import streamlit as st
 from starlette.responses import Response
 from starlette.routing import Route
 
-from auth import SESSION_DAYS
+from backend.auth import SESSION_DAYS
 
 COOKIE = "third_hand_session"
 

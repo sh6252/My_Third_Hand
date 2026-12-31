@@ -1,13 +1,12 @@
 """Answer a question from the user's appliance manuals.
 
-Usage: python app/answer.py "המקרר לא מייצר קרח" --email demo@example.com
+Usage: python -m backend.answer "המקרר לא מייצר קרח" --email demo@example.com
 """
 import argparse
 import re
 import sys
 from collections import Counter
 from itertools import zip_longest
-from pathlib import Path
 from typing import Literal, NamedTuple
 
 from dotenv import dotenv_values
@@ -15,9 +14,8 @@ from google.genai import errors
 from openai import OpenAI, OpenAIError, RateLimitError
 from pydantic import BaseModel
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "db"))
-from embed_chunks import as_query, embed, gemini_client, is_daily_limit  # noqa: E402
-from load_chunks import ENV_FILE, connect  # noqa: E402
+from backend.embed_chunks import as_query, embed, gemini_client, is_daily_limit
+from backend.load_chunks import ENV_FILE, connect
 
 MODEL = "gpt-6.1-terra"
 REPHRASE_MODEL = "gpt-6-luna"         # only suggests search phrases, never answers

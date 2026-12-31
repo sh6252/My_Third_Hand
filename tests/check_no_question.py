@@ -1,20 +1,16 @@
 """Check messages that ask nothing, such as "it works now" or "thanks".
 
-Usage: python tests/check_no_question.py --email demo@example.com
+Usage: python -m tests.check_no_question --email demo@example.com
 
 Needs a fridge, a mixer and an oven. Checks automatically the reply type and the safety
 sentence. Read the text yourself.
 """
 import argparse
-import sys
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "app"))
-from answer import SAFETY, find_answer, openai_client  # noqa: E402
-from embed_chunks import gemini_client  # noqa: E402
-from load_chunks import connect  # noqa: E402
+from backend.answer import SAFETY, find_answer, openai_client
+from backend.embed_chunks import gemini_client
+from backend.load_chunks import connect
 
 HELP = {"answer", "clarify", "not_found"}    # any reply that treats the message as a question
 
