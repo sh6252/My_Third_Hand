@@ -121,7 +121,7 @@ class Source(BaseModel):
 
 
 class Answer(BaseModel):
-    type: Literal["answer", "clarify", "not_found"]
+    type: Literal["answer", "clarify", "not_found", "solved", "small_talk"]
     text: str
     sources: list[Source]
     safety: str | None                   # a warning to show next to the answer
