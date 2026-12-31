@@ -23,7 +23,8 @@ REPHRASE_MODEL = "gpt-6-luna"         # only suggests search phrases, never answ
 TOP_K = 6
 SEARCH_TURNS = 2                         # earlier messages added to the search text
 NOT_FOUND = "לא מצאתי בחוברת, כדאי לפנות לשירות."
-SAFETY = "ליתר ביטחון, כדאי לכבות את המכשיר ולנתק אותו מהחשמל."
+SAFETY = ("ליתר ביטחון, כדאי לכבות את המכשיר ולנתק אותו מהחשמל. "
+          "לא כדאי להשתמש בו שוב לפני בדיקה של שירות.")
 
 INSTRUCTIONS = """\
 You help people with faults in their home appliances. You get the user's question, \
