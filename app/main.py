@@ -78,10 +78,15 @@ UserText = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_QUESTION)]
 
 
+# A message that was already shown: a reply, or one that the user quotes.
+ShownText = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_REPLY)]
+
+
 class Turn(BaseModel):
     question: UserText
-    reply: Annotated[
-        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_REPLY)]
+    reply: ShownText
+    quote: ShownText | None = None
 
 
 ShortText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
@@ -113,6 +118,7 @@ class Question(BaseModel):
     question: UserText
     # The last turns of the conversation, oldest first.
     history: list[Turn] = Field(default=[], max_length=MAX_TURNS)
+    quote: ShownText | None = None       # an earlier message that this question is about
 
 
 class Source(BaseModel):
@@ -125,6 +131,7 @@ class Answer(BaseModel):
     text: str
     sources: list[Source]
     safety: str | None                   # a warning to show next to the answer
+    options: list[str]                   # devices to choose from; the choice is the next question
 
 
 class Problem(BaseModel):
@@ -195,7 +202,7 @@ async def bad_request(request, error):
         return problem(422, BAD_DEVICE)
     if request.url.path.startswith("/devices/"):
         return problem(404, NO_DEVICE)
-    in_history = any("history" in e["loc"] for e in error.errors())
+    in_history = any({"history", "quote"} & set(e["loc"]) for e in error.errors())
     return problem(422, BAD_HISTORY if in_history else BAD_QUESTION)
 
 
@@ -405,12 +412,13 @@ def ask(user: CurrentUser, body: Question, request: Request):
         with connect() as conn:
             if not user_devices(conn, user.email):
                 return problem(409, NO_MANUALS)
-            kind, text, pages, danger, _ = find_answer(
+            result = find_answer(
                 state.openai, state.gemini, conn, user.email, body.question, wait=False,
-                history=[(turn.question, turn.reply) for turn in body.history])
+                history=[(t.question, t.reply, t.quote) for t in body.history], quote=body.quote)
     except Busy as error:
         return problem(503, DAILY_LIMIT if error.daily else BUSY, SAFETY if error.danger else None)
     except Exception as error:
         return failed(error)
-    return Answer(type=kind, text=text, safety=SAFETY if danger else None,
-                  sources=[Source(device=device, page=page) for device, page in pages])
+    return Answer(type=result.type, text=result.text, safety=SAFETY if result.danger else None,
+                  sources=[Source(device=device, page=page) for device, page in result.pages],
+                  options=result.options)

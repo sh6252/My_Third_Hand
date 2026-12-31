@@ -20,6 +20,8 @@ API_URL = os.environ.get("API_URL", "http://127.0.0.1:8000")
 MAX_QUESTION = 500                       # same limits as the server
 MAX_REPLY = 2000
 MAX_TURNS = 5
+SHORT_QUOTE = 120                        # characters of a quoted message that are shown
+DONT_KNOW = "לא יודעת"
 LOGO_FILE = Path(__file__).with_name("Logo.png")
 USER_AVATAR = ":material/person:"       # until a profile picture is uploaded
 UPLOADS = Path(__file__).resolve().parent.parent / "uploads"
@@ -106,6 +108,18 @@ STYLE = """
     flex: 0 1 auto; width: fit-content; max-width: 80%; margin: 0;
     padding: 0.6rem 1rem; border: 1px solid #d5d5d5; border-radius: 18px;
 }
+
+/* A quoted message, and the small quote button under every message. */
+blockquote {
+    margin: 0 0 0.4rem !important; padding: 0 0.6rem 0 0 !important;
+    border-left: none !important; border-right: 3px solid #30aba4; color: #666666;
+}
+[class*="st-key-quote_"] button { min-height: 0; padding: 0 0.5rem; color: #767676; }
+[class*="st-key-quote_"] button p { font-size: 0.8rem; }
+[class*="_actions"] { direction: rtl; padding: 0 2.5rem; margin: -0.9rem 0 -0.5rem; }
+.st-key-quoted { direction: rtl; flex-wrap: nowrap; }
+.st-key-quoted blockquote { margin: 0 !important; }
+[class*="st-key-options_"] { direction: rtl; }
 
 .thinking { display: grid; direction: rtl; text-align: right; color: #555555; }
 .thinking span {
@@ -196,10 +210,11 @@ def call(method, path, **options):
     return response
 
 
-def ask(question, history):
+def ask(question, history, quote):
     """Return the reply as a message to show. Its type is "error" when there is no answer."""
     try:
-        response = call("POST", "/questions", json={"question": question, "history": history})
+        response = call("POST", "/questions", json={
+            "question": question, "history": history, "quote": quote})
         data = response.json()
     except httpx.ConnectError:
         return {"type": "error", "text": SERVER_OFF}
@@ -212,11 +227,12 @@ def ask(question, history):
     return data
 
 
-def next_history(history, question, reply):
+def next_history(history, question, reply, quote):
     """Add the turn and keep the last ones. An error is not part of the conversation."""
     if reply["type"] == "error":
         return history
-    return [*history, {"question": question, "reply": reply["text"][:MAX_REPLY]}][-MAX_TURNS:]
+    turn = {"question": question, "reply": reply["text"][:MAX_REPLY], "quote": quote}
+    return [*history, turn][-MAX_TURNS:]
 
 
 @st.cache_resource(max_entries=100, show_spinner=False)
@@ -226,6 +242,7 @@ def saved_chat(user_id, chat_id):
 
 
 def new_chat():
+    st.session_state.pop("quote", None)
     st.query_params["chat"] = uuid.uuid4().hex
 
 
@@ -417,8 +434,45 @@ def show_thinking():
     st.html(f'<div class="thinking" role="status">{texts}</div>')
 
 
-def show(message, place):
+def start_quote(text):
+    st.session_state.quote = text[:MAX_REPLY]
+
+
+def drop_quote():
+    st.session_state.pop("quote", None)
+
+
+def show_quote(text):
+    short = " ".join(text.split())
+    if len(short) > SHORT_QUOTE:
+        short = short[:SHORT_QUOTE].rstrip() + "..."
+    st.markdown("> " + as_plain(short))
+
+
+def choose_option(chat, place, name):
+    """Send the name as the user's reply. A second click does nothing."""
+    if len(chat["messages"]) == place + 1:
+        chat["messages"].append({"role": "user", "text": name})
+
+
+def show_options(chat, place):
+    """Buttons for the devices to choose from. They disappear once there is a newer message."""
+    options = chat["messages"][place].get("options")
+    if not options:
+        return
+    buttons = st.empty()                 # removed at once, not only when the next answer is ready
+    if len(chat["messages"]) == place + 1:
+        with buttons.container(key=f"options_{place}", horizontal=True):
+            for number, name in enumerate([*options, DONT_KNOW]):
+                st.button(as_plain(name), key=f"option_{place}_{number}", on_click=choose_option,
+                          args=(chat, place, name))
+
+
+def show(chat, place):
+    message = chat["messages"][place]
     with bubble(message["role"], place):
+        if message.get("quote"):
+            show_quote(message["quote"])
         if message.get("safety"):
             st.error(message["safety"], icon="⚠️")
         if message.get("type") == "error":
@@ -428,6 +482,13 @@ def show(message, place):
         if message.get("sources"):
             st.caption("מקור: " + ", ".join(
                 f"חוברת ה{as_plain(s['device'])}, עמ' {s['page']}" for s in message["sources"]))
+        show_options(chat, place)
+    if message.get("type") != "error":
+        side = "left" if message["role"] == "user" else "right"     # swapped by direction: rtl
+        with st.container(key=f"{message['role']}_{place}_actions", horizontal=True,
+                          horizontal_alignment=side):
+            st.button("ציטוט", icon=":material/reply:", type="tertiary", key=f"quote_{place}",
+                      on_click=start_quote, args=(message["text"],))
 
 
 def get_devices(archived=False):
@@ -616,22 +677,32 @@ with st.sidebar:
 show_profile_button()
 chat = saved_chat(st.session_state.user["id"], st.query_params["chat"])
 
+quoted = st.bottom.empty()               # above the input, which goes to the bottom by itself
+# Not inside st.bottom: then the page would not scroll to a new answer.
 typed = st.chat_input("מה תרצו לשאול?", max_chars=MAX_QUESTION)
-if not chat["messages"] and not typed:
-    show_welcome()
-for number, item in enumerate(chat["messages"]):
-    show(item, number)
-
 if typed:
-    asked = {"role": "user", "text": typed}
-    chat["messages"].append(asked)
-    show(asked, len(chat["messages"]) - 1)
+    chat["messages"].append(
+        {"role": "user", "text": typed, "quote": st.session_state.pop("quote", None)})
+elif "quote" in st.session_state:
+    with quoted.container(key="quoted", horizontal=True, vertical_alignment="center"):
+        show_quote(st.session_state.quote)
+        st.button("", icon=":material/close:", help="ביטול הציטוט", type="tertiary",
+                  key="drop_quote", on_click=drop_quote)
+
+if not chat["messages"]:
+    show_welcome()
+for number in range(len(chat["messages"])):
+    show(chat, number)
+
+# Also true when a click or a refresh stopped the page before the answer came.
+if chat["messages"] and chat["messages"][-1]["role"] == "user":
+    asked = chat["messages"][-1]
     waiting = st.empty()
     with waiting.container(), bubble("assistant", "waiting"):
         show_thinking()
-    answer = ask(typed, chat["history"])
+    answer = ask(asked["text"], chat["history"], asked.get("quote"))
     waiting.empty()
-    chat["history"] = next_history(chat["history"], typed, answer)
-    answer = {**answer, "role": "assistant"}
-    chat["messages"].append(answer)
-    show(answer, len(chat["messages"]) - 1)
+    if chat["messages"][-1] is asked:    # not answered meanwhile by the same chat elsewhere
+        chat["history"] = next_history(chat["history"], asked["text"], answer, asked.get("quote"))
+        chat["messages"].append({**answer, "role": "assistant"})
+    show(chat, len(chat["messages"]) - 1)

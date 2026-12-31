@@ -43,7 +43,7 @@ def run(client, gemini, email, talk):
     lines, history, good = [], [], 0
     with connect() as conn:              # one for each conversation, they run together
         for question, wanted, wanted_danger in talk:
-            kind, text, pages, danger, second = find_answer(
+            kind, text, pages, danger, _, second = find_answer(
                 client, gemini, conn, email, question, history=history)
             ok = kind in wanted and danger == wanted_danger
             good += ok
