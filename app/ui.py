@@ -30,6 +30,10 @@ DEVICE_TYPES = ["מקרר", "מקפיא", "תנור", "כיריים", "מיקר�
                 "מייבש כביסה", "מיקסר", "מזגן", "שואב אבק"]    # suggestions; any type is allowed
 MAX_PDF_MB = 50                          # same limits as the server
 MAX_FIELD = 100
+# Shown one after the other while waiting. The last one stays.
+THINKING = ["מחפש בחוברות...", "קורא את העמודים המתאימים...", "בודק את הפרטים...",
+            "מנסח תשובה...", "עוד רגע..."]
+THINKING_SECONDS = 2.5
 REFRESH_SECONDS = 5                      # while a manual is being read
 MAX_PICTURE_MB = 10
 MAX_PICTURE_PIXELS = 50_000_000
@@ -65,13 +69,13 @@ STYLE = """
 
 /* The panel title on the right and the plus button on the left. */
 .st-key-devices_title { direction: rtl; justify-content: space-between; flex-wrap: nowrap; }
-.st-key-account [data-testid="stText"] { direction: ltr; text-align: center; font-size: 0.85rem; }
 [data-testid="stForm"] :is(input, label) { direction: rtl; text-align: right; }
 
 /* A device's name on the right and its remove button on the left. */
 [class*="st-key-confirm_"] { direction: rtl; }
 [class*="st-key-device_"] { direction: rtl; justify-content: space-between; flex-wrap: nowrap; }
 [data-testid="stSidebar"] [data-testid="stCaptionContainer"] { color: #12403d; opacity: 1; }
+[data-testid="stDialog"] [data-testid="stText"] { direction: ltr; text-align: right; }
 [data-testid="stDialog"] :is(input, label) { direction: rtl; text-align: right; }
 [data-testid="InputInstructions"] { display: none; }     /* an English hint that covers the text */
 
@@ -94,7 +98,23 @@ STYLE = """
 [data-testid="stFileUploaderDropzone"] button::after { content: "בחירת קובץ"; font-size: 1rem; }
 
 [data-testid="stChatInput"] > div { border-radius: 24px; }
-[data-testid="stChatMessage"] { background: transparent; padding: 0.5rem 0; }
+
+/* A question on the right and an answer on the left, each in a thin gray frame. */
+[data-testid="stChatMessage"] { background: transparent; padding: 0.25rem 0; width: 100%; }
+[class*="st-key-assistant_"] [data-testid="stChatMessage"] { direction: ltr; }
+[data-testid="stChatMessageContent"] {
+    flex: 0 1 auto; width: fit-content; max-width: 80%; margin: 0;
+    padding: 0.6rem 1rem; border: 1px solid #d5d5d5; border-radius: 18px;
+}
+
+.thinking { display: grid; direction: rtl; text-align: right; color: #555555; }
+.thinking span {
+    grid-area: 1 / 1; opacity: 0;
+    animation: thinking THINKING_SECONDSs var(--start) both;
+}
+.thinking span:last-child { animation-name: thinking-last; }
+@keyframes thinking { 0%, 100% { opacity: 0; } 6%, 94% { opacity: 1; } }
+@keyframes thinking-last { 0% { opacity: 0; } 6%, 100% { opacity: 1; } }
 [data-testid="stChatMessageAvatarCustom"] { background: #fe9431; color: #ffffff; }
 
 /* The profile picture: a round button at the top right. */
@@ -120,7 +140,7 @@ STYLE = """
 .welcome h2 { font-size: 1.5rem; font-weight: 600; color: #30aba4; padding: 0; }
 .welcome p { font-size: 1.1rem; font-weight: 600; color: #555555; }
 </style>
-"""
+""".replace("THINKING_SECONDS", str(THINKING_SECONDS))
 
 
 class OldServer(Exception):
@@ -246,10 +266,13 @@ def save_picture(uploaded):
     return True
 
 
-@st.dialog("תמונת פרופיל")
-def picture_dialog():
+@st.dialog("החשבון שלי")
+def account_dialog():
+    with st.container(gap=None):
+        st.caption("נכנסת עם האימייל")
+        st.text(st.session_state.user["email"])         # markdown would turn it into a link
     uploaded = st.file_uploader(
-        f"תמונת PNG או JPG, עד {MAX_PICTURE_MB} מגה", type=["png", "jpg", "jpeg"],
+        f"תמונת פרופיל: PNG או JPG, עד {MAX_PICTURE_MB} מגה", type=["png", "jpg", "jpeg"],
         max_upload_size=MAX_PICTURE_MB)
     if uploaded:
         if save_picture(uploaded):
@@ -260,6 +283,9 @@ def picture_dialog():
         if st.button("הסרת התמונה"):
             profile_file().unlink(missing_ok=True)
             st.rerun()
+    if st.button("התנתקות", icon=":material/logout:", width="stretch", key="log_out"):
+        log_out()
+        st.rerun()
 
 
 def as_address(image):
@@ -276,8 +302,8 @@ def show_profile_button():
         if icon is None:
             st.html(f"<style>.st-key-profile button "
                     f"{{ background-image: url({as_address(picture)}); }}</style>")
-        if st.button("החלפת תמונת הפרופיל", icon=icon):
-            picture_dialog()
+        if st.button("החשבון שלי", icon=icon):
+            account_dialog()
 
 
 def show_welcome():
@@ -363,9 +389,21 @@ def as_markdown(text):
     return text.replace("$", "\\$").replace("\n", "  \n")    # keep the line breaks
 
 
-def show(message):
-    avatar = profile_picture() if message["role"] == "user" else logo()
-    with st.chat_message(message["role"], avatar=avatar):
+def bubble(role, place):
+    """A message frame: a question on the right, an answer on the left."""
+    avatar = profile_picture() if role == "user" else logo()
+    return st.container(key=f"{role}_{place}").chat_message(role, avatar=avatar)
+
+
+def show_thinking():
+    """Changing texts while the server works. They follow the clock, not the real steps."""
+    texts = "".join(f'<span style="--start: {i * THINKING_SECONDS}s">{text}</span>'
+                    for i, text in enumerate(THINKING))
+    st.html(f'<div class="thinking" role="status">{texts}</div>')
+
+
+def show(message, place):
+    with bubble(message["role"], place):
         if message.get("safety"):
             st.error(message["safety"], icon="⚠️")
         if message.get("type") == "error":
@@ -560,25 +598,25 @@ with st.sidebar:
             choose_to_delete(None)                      # forget a question from last time
             removed_dialog()
         st.button("שיחה חדשה", use_container_width=True, on_click=new_chat)
-        with st.container(key="account", gap=None):
-            st.text(st.session_state.user["email"])
-            st.button("התנתקות", type="tertiary", width="stretch", on_click=log_out)
 show_profile_button()
 chat = saved_chat(st.session_state.user["id"], st.query_params["chat"])
 
 typed = st.chat_input("מה תרצו לשאול?", max_chars=MAX_QUESTION)
 if not chat["messages"] and not typed:
     show_welcome()
-for item in chat["messages"]:
-    show(item)
+for number, item in enumerate(chat["messages"]):
+    show(item, number)
 
 if typed:
     asked = {"role": "user", "text": typed}
     chat["messages"].append(asked)
-    show(asked)
-    with st.spinner("מחפש בחוברות..."):
-        answer = ask(typed, chat["history"])
+    show(asked, len(chat["messages"]) - 1)
+    waiting = st.empty()
+    with waiting.container(), bubble("assistant", "waiting"):
+        show_thinking()
+    answer = ask(typed, chat["history"])
+    waiting.empty()
     chat["history"] = next_history(chat["history"], typed, answer)
     answer = {**answer, "role": "assistant"}
     chat["messages"].append(answer)
-    show(answer)
+    show(answer, len(chat["messages"]) - 1)
