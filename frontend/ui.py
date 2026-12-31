@@ -1,6 +1,6 @@
-"""Chat page for the appliance assistant. The API server (backend/main.py) must be running.
+"""The chat page. The API server (backend/main.py) must be running.
 
-Usage: python -m streamlit run frontend/page.py
+It is opened by navigation.py.
 """
 import base64
 import io
@@ -15,6 +15,8 @@ import streamlit as st
 from PIL import Image, ImageDraw, ImageOps
 
 from backend.code_version import code_version
+from frontend.legal import show_links, show_notice
+from frontend.look import THINKING_SECONDS, logo
 
 API_URL = os.environ.get("API_URL", "http://127.0.0.1:8000")
 MAX_QUESTION = 500                       # same limits as the server
@@ -22,7 +24,6 @@ MAX_REPLY = 2000
 MAX_TURNS = 5
 SHORT_QUOTE = 120                        # characters of a quoted message that are shown
 DONT_KNOW = "לא יודעת"
-LOGO_FILE = Path(__file__).with_name("Logo.png")
 USER_AVATAR = ":material/person:"       # until a profile picture is uploaded
 UPLOADS = Path(__file__).resolve().parent.parent / "uploads"
 COOKIE = "third_hand_session"            # saved by page.py
@@ -35,7 +36,6 @@ MAX_FIELD = 100
 # Shown one after the other while waiting. The last one stays.
 THINKING = ["מחפש בחוברות...", "קורא את העמודים המתאימים...", "בודק את הפרטים...",
             "מנסח תשובה...", "עוד רגע..."]
-THINKING_SECONDS = 2.5
 REFRESH_SECONDS = 5                      # while a manual is being read
 MAX_PICTURE_MB = 10
 MAX_PICTURE_PIXELS = 50_000_000
@@ -44,125 +44,6 @@ TIMEOUT = httpx.Timeout(120, connect=5)
 SERVER_OFF = "השרת לא פועל. כדאי להפעיל אותו ולנסות שוב."
 SERVER_OLD = "השרת מריץ גרסה ישנה. כדאי לסגור אותו ולהפעיל מחדש."
 FAILED = "יש תקלה כרגע, כדאי לנסות שוב מאוחר יותר."
-
-# Only the texts are right to left: turning the whole page breaks Streamlit's side panel.
-STYLE = """
-<style>
-[data-testid="stMarkdownContainer"], [data-testid="stHeading"],
-[data-testid="stCaptionContainer"], [data-testid="stChatInput"] textarea {
-    direction: rtl;
-    text-align: right;
-}
-[data-testid="stChatMessage"], [data-testid="stAlertContainer"] { direction: rtl; }
-[data-testid="stMarkdownContainer"] :is(ol, ul) { padding: 0 1.5rem 0 0; }
-[data-testid="stMarkdownContainer"] li { margin: 0; padding: 0; text-align: right; }
-
-/* The devices panel: a rounded card. Its colors are in .streamlit/config.toml. */
-[data-testid="stSidebar"] { background: #ffffff; border: none !important; }
-[data-testid="stSidebarResizeHandle"] { background: none !important; }
-[data-testid="stSidebarContent"] {
-    background: #4ccbc0;
-    border-radius: 28px;
-    margin: 1rem 0 1rem 1rem;
-    height: calc(100% - 2rem);
-    width: calc(100% - 1rem);
-}
-[data-testid="stSidebar"] button[kind="secondary"] { background: #ffffff; border-radius: 12px; }
-
-/* The panel title on the right and the plus button on the left. */
-.st-key-devices_title { direction: rtl; justify-content: space-between; flex-wrap: nowrap; }
-[data-testid="stForm"] :is(input, label) { direction: rtl; text-align: right; }
-
-/* A device's name on the right and its remove button on the left. */
-[class*="st-key-confirm_"] { direction: rtl; }
-[class*="st-key-device_"] { direction: rtl; justify-content: space-between; flex-wrap: nowrap; }
-[data-testid="stSidebar"] [data-testid="stCaptionContainer"] { color: #12403d; opacity: 1; }
-[data-testid="stDialog"] [data-testid="stText"] { direction: ltr; text-align: right; }
-[data-testid="stDialog"] :is(input, label) { direction: rtl; text-align: right; }
-[data-testid="InputInstructions"] { display: none; }     /* an English hint that covers the text */
-
-/* The last buttons stay at the bottom of the panel. */
-[data-testid="stSidebarContent"], [data-testid="stSidebarUserContent"],
-[data-testid="stSidebarUserContent"] > div { display: flex; flex-direction: column; }
-[data-testid="stSidebarUserContent"] { padding-bottom: 1.5rem; }
-[data-testid="stSidebarUserContent"], [data-testid="stSidebarUserContent"] > div,
-[data-testid="stSidebarUserContent"] > div > [data-testid="stVerticalBlock"] { flex: 1 0 auto; }
-[data-testid="stSidebarUserContent"] > div > [data-testid="stVerticalBlock"]
-    > :has(.st-key-panel_bottom) { margin-top: auto; }
-
-[data-testid="stDialog"] [role="dialog"] { direction: rtl; border-radius: 28px; }
-
-/* The upload box has English texts that cannot be changed, so only its button is shown. */
-[data-testid="stFileUploaderDropzoneInstructions"] { display: none; }
-[data-testid="stFileUploaderDropzone"] { justify-content: center; }
-[data-testid="stFileUploaderDropzone"] button { font-size: 0; }
-[data-testid="stFileUploaderDropzone"] button * { display: none; }
-[data-testid="stFileUploaderDropzone"] button::after { content: "בחירת קובץ"; font-size: 1rem; }
-
-[data-testid="stChatInput"] > div { border-radius: 24px; }
-
-/* A question on the right and an answer on the left, each in a thin gray frame. */
-[data-testid="stChatMessage"] { background: transparent; padding: 0.25rem 0; width: 100%; }
-[class*="st-key-assistant_"] [data-testid="stChatMessage"] { direction: ltr; }
-[data-testid="stChatMessageContent"] {
-    flex: 0 1 auto; width: fit-content; max-width: 80%; margin: 0;
-    padding: 0.6rem 1rem; border: 1px solid #d5d5d5; border-radius: 18px;
-}
-
-/* A quoted message, and the small quote button under every message. */
-blockquote {
-    margin: 0 0 0.4rem !important; padding: 0 0.6rem 0 0 !important;
-    border-left: none !important; border-right: 3px solid #30aba4; color: #666666;
-}
-[class*="st-key-quote_"] button { min-height: 0; padding: 0 0.5rem; color: #767676; }
-[class*="st-key-quote_"] button p { font-size: 0.8rem; }
-[class*="_actions"] { direction: rtl; padding: 0 2.5rem; margin: -0.9rem 0 -0.5rem; }
-.st-key-quoted { direction: rtl; flex-wrap: nowrap; }
-.st-key-quoted blockquote { margin: 0 !important; }
-[class*="st-key-options_"] { direction: rtl; }
-
-.thinking { display: grid; direction: rtl; text-align: right; color: #555555; }
-.thinking span {
-    grid-area: 1 / 1; opacity: 0;
-    animation: thinking THINKING_SECONDSs var(--start) both;
-}
-.thinking span:last-child { animation-name: thinking-last; }
-@keyframes thinking { 0%, 100% { opacity: 0; } 6%, 94% { opacity: 1; } }
-@keyframes thinking-last { 0% { opacity: 0; } 6%, 100% { opacity: 1; } }
-[data-testid="stChatMessageAvatarCustom"] { background: #fe9431; color: #ffffff; }
-
-/* The profile picture: a round button at the top right. */
-.st-key-profile { position: fixed; top: 0.75rem; right: 1rem; z-index: 999991; width: auto; }
-.st-key-profile button {
-    width: 3rem; height: 3rem; min-height: 0; padding: 0; overflow: hidden;
-    border: 2px solid #30aba4; border-radius: 50%; background: #fe9431 center / cover;
-    color: #ffffff;
-}
-.st-key-profile button:is(:hover, :focus-visible, [aria-expanded="true"]) {
-    border-color: #fe9431; background-color: #fe9431; color: #ffffff;
-}
-.st-key-profile button div[aria-hidden="true"] { display: none; }     /* the arrow */
-/* The window that opens under the picture. */
-[data-testid="stPopoverBody"] { direction: rtl; border-radius: 20px; width: 19rem; min-width: 0; }
-[data-testid="stPopoverBody"] [data-testid="stText"] {
-    direction: ltr; text-align: right; overflow-wrap: anywhere;
-}
-/* The name is only for screen readers. */
-.st-key-profile button [data-testid="stMarkdownContainer"] { position: absolute; opacity: 0; }
-[data-testid="stToolbar"] { margin-right: 4rem; }   /* room for the picture */
-[data-testid="stChatMessageAvatarCustom"] { border-radius: 50%; }
-
-.welcome { direction: rtl; text-align: center; padding-top: 6vh; }
-/* Miriam comes with Windows. Other computers use the next font in the list. */
-.welcome :is(h1, h2, p) { font-family: Miriam, "Miriam Libre", "Varela Round", sans-serif; }
-.welcome img { height: 150px; }
-.welcome :is(h1, h2, p) { margin: 0; line-height: 1.4; }
-.welcome h1 { font-size: 2.4rem; color: #30aba4; padding: 0.5rem 0 0; }
-.welcome h1 span { color: #fe9431; }
-.welcome h2 { font-size: 1.5rem; font-weight: 600; color: #30aba4; padding: 0; }
-.welcome p { font-size: 1.1rem; font-weight: 600; color: #555555; }
-</style>
-""".replace("THINKING_SECONDS", str(THINKING_SECONDS))
 
 
 class OldServer(Exception):
@@ -244,18 +125,6 @@ def saved_chat(user_id, chat_id):
 def new_chat():
     st.session_state.pop("quote", None)
     st.query_params["chat"] = uuid.uuid4().hex
-
-
-@st.cache_resource(show_spinner=False)
-def logo():
-    """Return the logo without its empty margins, small enough for a web page."""
-    image = Image.open(LOGO_FILE).convert("RGBA")
-    visible = image.getchannel("A").point(lambda alpha: 255 if alpha > 20 else 0)
-    image = image.crop(visible.getbbox())
-    side = max(image.size)
-    square = Image.new("RGBA", (side, side))
-    square.paste(image, ((side - image.width) // 2, (side - image.height) // 2))
-    return square.resize((400, 400))
 
 
 def profile_file():
@@ -381,6 +250,8 @@ def show_login():
                 max_chars=MAX_PASSWORD, autocomplete="new-password" if new else "current-password")
             again = st.text_input("אותה סיסמה שוב", type="password", max_chars=MAX_PASSWORD,
                                   autocomplete="new-password") if new else password
+            if new:
+                show_notice()
             sent = st.form_submit_button("הרשמה" if new else "כניסה", type="primary",
                                          width="stretch")
             if sent:
@@ -392,6 +263,7 @@ def show_login():
                     st.warning(sign_in("/register" if new else "/login", email, password))
         st.button("כבר יש חשבון? לכניסה" if new else "עוד אין חשבון? להרשמה", type="tertiary",
                   on_click=choose_form, args=(not new,))
+        show_links()
 
 
 def load_user():
@@ -523,8 +395,12 @@ def change_devices(method, path, **options):
         return FAILED
 
 
+def name_of(device):
+    return as_plain(device["nickname"] or device["type"])
+
+
 def show_name(device):
-    name = as_plain(device["nickname"] or device["type"])
+    name = name_of(device)
     kind = f"{as_plain(device['type'])} " if device["nickname"] else ""
     st.markdown(f"**{name}**  \n{kind}{as_plain(device['model'])}")
 
@@ -541,7 +417,8 @@ def show_device_list():
                           vertical_alignment="center"):
             show_name(device)
             if device["status"] != "processing" and st.button(
-                    "", icon=":material/delete:", help="הסרת המכשיר", type="tertiary",
+                    f"הסרת {name_of(device)}", icon=":material/delete:", help="הסרת המכשיר",
+                    type="tertiary",
                     key=f"remove_{device['id']}"):
                 # Opened by the whole page: a refresh of this list would close the window.
                 st.session_state.device_to_remove = device
@@ -588,8 +465,9 @@ def removed_dialog():
             show_name(device)
             with st.container(horizontal=True, width="content"):
                 restore = st.button("החזרה", key=f"restore_{device['id']}")
-                st.button("", icon=":material/delete:", help="מחיקה לתמיד", type="tertiary",
-                          key=f"delete_{device['id']}", on_click=choose_to_delete,
+                st.button(f"מחיקה לתמיד של {name_of(device)}", icon=":material/delete:",
+                          help="מחיקה לתמיד", type="tertiary", key=f"delete_{device['id']}",
+                          on_click=choose_to_delete,
                           args=(device["id"],))
         delete = False
         if st.session_state.get("device_to_delete") == device["id"]:
@@ -640,7 +518,8 @@ def show_devices():
     """Show the devices panel. Return False when the devices could not be loaded."""
     with st.container(key="devices_title", horizontal=True, vertical_alignment="center"):
         st.header("המכשירים שלי", width="content")
-        if st.button("", icon=":material/add:", help="הוספת מכשיר", key="add_device"):
+        if st.button("הוספת מכשיר", icon=":material/add:", help="הוספת מכשיר",
+                     key="add_device"):
             device_dialog()
     st.session_state.loaded_devices = devices, problem = get_devices()
     reading = any(d["status"] == "processing" for d in devices)
@@ -650,8 +529,6 @@ def show_devices():
     return not problem
 
 
-st.set_page_config(page_title="היד השלישית שלי", page_icon=logo())
-st.html(STYLE)
 if "token" not in st.session_state:      # a new tab or a refresh
     st.session_state.token = st.context.cookies.get(COOKIE)
 update_cookie()
@@ -674,6 +551,7 @@ with st.sidebar:
             choose_to_delete(None)                      # forget a question from last time
             removed_dialog()
         st.button("שיחה חדשה", use_container_width=True, on_click=new_chat)
+        show_links()
 show_profile_button()
 chat = saved_chat(st.session_state.user["id"], st.query_params["chat"])
 
@@ -686,7 +564,7 @@ if typed:
 elif "quote" in st.session_state:
     with quoted.container(key="quoted", horizontal=True, vertical_alignment="center"):
         show_quote(st.session_state.quote)
-        st.button("", icon=":material/close:", help="ביטול הציטוט", type="tertiary",
+        st.button("ביטול הציטוט", icon=":material/close:", help="ביטול הציטוט", type="tertiary",
                   key="drop_quote", on_click=drop_quote)
 
 if not chat["messages"]:

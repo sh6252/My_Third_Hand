@@ -13,10 +13,11 @@ toolbarMode = "minimal"
 
 [theme]
 base = "light"
-primaryColor = "#30aba4"
+primaryColor = "#1c7f79"
 backgroundColor = "#ffffff"
 secondaryBackgroundColor = "#eeeeee"
 textColor = "#333333"
+linkColor = "#1c7f79"
 font = "'Varela Round', Arial, sans-serif"
 
 [[theme.fontFaces]]
@@ -27,3 +28,4 @@ weight = 400
 [theme.sidebar]
 backgroundColor = "#4ccbc0"
 textColor = "#12403d"
+linkColor = "#12403d"

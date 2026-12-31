@@ -1,4 +1,4 @@
-"""Start the chat page (ui.py), with an address that keeps the login in the browser.
+"""Start the site (navigation.py), with an address that keeps the login in the browser.
 
 Usage: python -m streamlit run frontend/page.py
 
@@ -32,4 +32,4 @@ async def save_login(request):
     return response
 
 
-app = st.App("ui.py", routes=[Route("/session", save_login, methods=["POST", "DELETE"])])
+app = st.App("navigation.py", routes=[Route("/session", save_login, methods=["POST", "DELETE"])])
