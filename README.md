@@ -1,5 +1,7 @@
 # היד השלישית שלי | My Third Hand
 
+[![CI](https://github.com/sh6252/My_Third_Hand/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/sh6252/My_Third_Hand/actions/workflows/ci.yml)
+
 A Hebrew RAG assistant for home appliance faults. It answers only from the appliance's own instruction manual and cites the page. Built with FastAPI, Streamlit, PostgreSQL + pgvector, Gemini embeddings and OpenAI.
 
 <div dir="rtl">
