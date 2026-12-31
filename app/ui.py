@@ -265,7 +265,7 @@ def show(message):
             st.markdown(as_markdown(message["text"]))
         if message.get("sources"):
             st.caption("מקור: " + ", ".join(
-                f"חוברת ה{s['device']}, עמ' {s['page']}" for s in message["sources"]))
+                f"חוברת ה{as_plain(s['device'])}, עמ' {s['page']}" for s in message["sources"]))
 
 
 def get_devices():

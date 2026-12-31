@@ -35,6 +35,8 @@ EXTRACT_TIMEOUT = 30 * 60                # seconds; a long scanned manual is slo
 MAX_PDF_MB = 50
 BAD_DEVICE = "כדאי לצרף קובץ PDF ולמלא סוג מכשיר ודגם, עד 100 תווים בכל שדה."
 BAD_PDF = f"הקובץ צריך להיות PDF, עד {MAX_PDF_MB} מגה."
+NAME_NEEDED = "כבר יש מכשיר מאותו סוג ודגם. כדאי לתת למכשיר החדש שם, למשל לפי המקום שלו בבית."
+NAME_TAKEN = "כבר יש מכשיר מאותו סוג בשם הזה. כדאי לבחור שם אחר."
 BAD_OLD_DEVICE = "המכשיר הישן לא נמצא. כדאי לרענן את הדף ולנסות שוב."
 STATUS_MESSAGES = {
     "processing": "קוראים את החוברת. זה יכול לקחת כמה דקות.",
@@ -80,7 +82,7 @@ class Question(BaseModel):
 
 
 class Source(BaseModel):
-    device: str
+    device: str                          # with a name when there are several of the same type
     page: int
 
 
@@ -153,6 +155,23 @@ def as_device(number, kind, model, nickname, status):
                   message=STATUS_MESSAGES.get(status))
 
 
+def name_problem(cur, user_id, kind, model, nickname, replaces):
+    """Return a message when the new device could not be told apart from another one."""
+    def plain(text):
+        return " ".join(text.split()).casefold()
+
+    # Hidden and failed devices do not count, and neither does the one that is replaced.
+    others = cur.execute(
+        "SELECT model, nickname FROM devices WHERE user_id = %s AND type = %s AND NOT archived "
+        "AND status IN ('ready', 'processing') AND id IS DISTINCT FROM %s",
+        (user_id, kind, replaces)).fetchall()
+    if not nickname and plain(model) in {plain(other) for other, _ in others}:
+        return NAME_NEEDED
+    if plain(nickname or model) in {plain(name or other) for other, name in others}:
+        return NAME_TAKEN
+    return None
+
+
 @app.post("/devices", response_model=Device, status_code=202,
           responses={code: {"model": Problem} for code in (422, 500)})
 def add_device(request: Request, file: UploadFile, type: Annotated[ShortText, Form()],
@@ -173,6 +192,9 @@ def add_device(request: Request, file: UploadFile, type: Annotated[ShortText, Fo
                     (replaces, user_id)).fetchone():
                 shutil.rmtree(folder, ignore_errors=True)
                 return problem(422, BAD_OLD_DEVICE)
+            if message := name_problem(cur, user_id, type, model, nickname, replaces):
+                shutil.rmtree(folder, ignore_errors=True)
+                return problem(422, message)
             # Uploading again after a failure replaces the failed device.
             cur.execute("DELETE FROM devices WHERE user_id = %s AND type = %s AND model = %s "
                         "AND status IN ('failed', 'daily_limit')", (user_id, type, model))
