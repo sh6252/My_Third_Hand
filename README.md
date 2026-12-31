@@ -49,7 +49,7 @@ A Hebrew RAG assistant for home appliance faults. It answers only from the appli
 
 הפרויקט נבנה ונבדק ב-Windows. צריך Python 3.14, Docker Desktop, ומפתחות של OpenAI (בתשלום) ושל Gemini.
 
-לקליטת חוברות צריך גם [Poppler](https://github.com/oschwartz10612/poppler-windows/releases), ב-PATH או בתיקייה `Sources/poppler`. לחוברות סרוקות צריך את [Tesseract](https://github.com/UB-Mannheim/tesseract/wiki) עם השפה העברית.
+לקליטת חוברות צריך גם [Poppler](https://github.com/oschwartz10612/poppler-windows/releases), ב-PATH או בתיקייה `Sources/poppler`, ו-[Tesseract](https://github.com/UB-Mannheim/tesseract/wiki) עם השפה העברית. Tesseract קורא חוברות סרוקות, ובשאר החוברות הוא בודק שהטקסט שבקובץ אמין.
 
 1. מעתיקים את קובץ הדוגמה לקובץ `.env`, וממלאים בו את המפתחות וסיסמה למסד הנתונים (כל סיסמה שתבחרו):
 
@@ -99,7 +99,7 @@ powershell -ExecutionPolicy Bypass -File .\start.ps1
 
 בכל דחיפה GitHub Actions בודק את הקוד (Ruff), מחפש מפתחות בהיסטוריה (Gitleaks) ומריץ את בדיקות השרת. הבדיקות משתמשות במסד זמני ובמודלים מדומים, ולכן לא צריך מפתחות. איכות התשובות נמדדת בנפרד, בהרצה ידנית מול המודלים האמיתיים.
 
-להרצה במחשב, כשהמסד פועל ו-Poppler מותקן:
+להרצה במחשב, כשהמסד פועל ו-Poppler ו-Tesseract מותקנים:
 
 </div>
 

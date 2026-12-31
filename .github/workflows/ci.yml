@@ -71,7 +71,10 @@ jobs:
           python-version: "3.14"
           cache: pip
           cache-dependency-path: requirements*.txt
-      - name: Install Poppler, which reads the PDF files
-        run: sudo apt-get update && sudo apt-get install --yes poppler-utils
+      # Every manual needs both: the text of a PDF is compared with what Tesseract reads.
+      - name: Install Poppler and Tesseract, which read the PDF files
+        run: >
+          sudo apt-get update &&
+          sudo apt-get install --yes poppler-utils tesseract-ocr tesseract-ocr-heb
       - run: pip install -r requirements-dev.txt
       - run: pytest
