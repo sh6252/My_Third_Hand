@@ -55,7 +55,7 @@ if (Test-Port 8501) {
 } else {
     Write-Host 'מפעיל את הדף...'
     # A fixed port: otherwise Streamlit moves to another one without a warning.
-    Open-Window 'Page' 'python -m streamlit run app/ui.py --server.port 8501'
+    Open-Window 'Page' 'python -m streamlit run app/page.py --server.port 8501'
     if (-not (Wait-Address $page)) {
         Write-Host 'הדף לא עלה. הסיבה כתובה בחלון שלו.'
         exit 1

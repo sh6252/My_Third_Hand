@@ -5,8 +5,26 @@ CREATE EXTENSION IF NOT EXISTS vector;
 
 CREATE TABLE users (
     id    BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    email TEXT NOT NULL UNIQUE
+    email TEXT NOT NULL UNIQUE,
+    password_hash TEXT         -- a user without one cannot log in
 );
+
+-- Active logins. The token itself is only in the user's browser.
+CREATE TABLE sessions (
+    token_hash TEXT PRIMARY KEY,
+    user_id    BIGINT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    expires_at TIMESTAMPTZ NOT NULL
+);
+
+CREATE INDEX sessions_user_id_idx ON sessions (user_id);
+
+-- Wrong passwords of the last minutes, to slow down guessing.
+CREATE TABLE failed_logins (
+    email TEXT NOT NULL,
+    at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX failed_logins_email_idx ON failed_logins (email);
 
 CREATE TABLE devices (
     id       BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

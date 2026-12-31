@@ -14,6 +14,6 @@ def code_version():
     files = [*ROOT.glob("app/*.py"), *ROOT.glob("db/*.py")]
     digest = hashlib.sha256()
     for file in sorted(files):
-        if file.name != "ui.py":                # the page, not part of the server
+        if file.name not in ("ui.py", "page.py"):    # the page, not part of the server
             digest.update(file.name.encode() + file.read_bytes())
     return digest.hexdigest()[:12]

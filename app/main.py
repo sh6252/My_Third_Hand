@@ -14,21 +14,30 @@ from pathlib import Path
 from threading import Lock, Thread
 from typing import Annotated, Literal
 
-from fastapi import FastAPI, Form, Request, Response, UploadFile
+from fastapi import Depends, FastAPI, Form, Request, Response, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field, StringConstraints
 
-from answer import SAFETY, Busy, find_answer, openai_client
+from answer import SAFETY, Busy, find_answer, openai_client, user_devices
+from auth import (MAX_PASSWORD, MIN_PASSWORD, WAIT_MINUTES, TooManyAttempts, User, check_login,
+                  end_session, plain_email, register, session_user, start_session)
 from code_version import code_version
 from embed_chunks import embed_pieces, embed_whole, gemini_client, is_daily_limit
-from load_chunks import connect, get_user, read_chunks, replace_chunks
+from load_chunks import connect, read_chunks, replace_chunks
 
-USER_EMAIL = "demo@example.com"          # one fixed user until there is a login
 MAX_QUESTION = 500
 MAX_REPLY = 2000
 MAX_TURNS = 5
 BAD_QUESTION = f"כדאי לכתוב שאלה, עד {MAX_QUESTION} תווים."
+NO_MANUALS = "עוד אין מכשירים מוכנים. כדאי להוסיף מכשיר בלחיצה על + ואז לשאול."
+LOGIN_NEEDED = "צריך להיכנס מחדש."
+WRONG_LOGIN = "האימייל או הסיסמה לא נכונים."
+WAIT_LOGIN = f"היו יותר מדי ניסיונות. כדאי לנסות שוב בעוד {WAIT_MINUTES} דקות."
+EMAIL_TAKEN = "כבר יש חשבון עם האימייל הזה."
+BAD_ACCOUNT = (f"כדאי לכתוב כתובת אימייל תקינה וסיסמה של {MIN_PASSWORD} "
+               f"עד {MAX_PASSWORD} תווים.")
 BAD_HISTORY = "לא ניתן להמשיך את השיחה הזו, כדאי לכתוב את השאלה מחדש."
 EXTRACT = Path(__file__).resolve().parent.parent / "Sources" / "extract.py"
 EXTRACT_TIMEOUT = 30 * 60                # seconds; a long scanned manual is slow to read
@@ -79,6 +88,27 @@ ShortText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1
 OptionalText = Annotated[str, StringConstraints(strip_whitespace=True, max_length=100)]
 
 
+class Login(BaseModel):
+    email: Annotated[str, StringConstraints(strip_whitespace=True, max_length=254)]
+    password: Annotated[str, StringConstraints(max_length=MAX_PASSWORD)]
+
+
+class Account(BaseModel):
+    email: Annotated[str, StringConstraints(
+        strip_whitespace=True, max_length=254, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")]
+    password: Annotated[
+        str, StringConstraints(min_length=MIN_PASSWORD, max_length=MAX_PASSWORD)]
+
+
+class Me(BaseModel):
+    id: int
+    email: str
+
+
+class LoggedIn(Me):
+    token: str                           # sent back as "Authorization: Bearer <token>"
+
+
 class Question(BaseModel):
     question: UserText
     # The last turns of the conversation, oldest first.
@@ -107,8 +137,7 @@ async def lifespan(app):
     # A missing key or a closed database stops the server here, not at the first question.
     with connect() as conn:
         # Work that was cut off when the server stopped will never finish.
-        conn.execute("UPDATE devices SET status = 'failed' WHERE status = 'processing' "
-                     "AND user_id = (SELECT id FROM users WHERE email = %s)", (USER_EMAIL,))
+        conn.execute("UPDATE devices SET status = 'failed' WHERE status = 'processing'")
     app.state.openai = openai_client()
     app.state.gemini = gemini_client()
     yield
@@ -127,8 +156,41 @@ def failed(error):
     return problem(500, FAILED)
 
 
+class LoginNeeded(Exception):
+    pass
+
+
+@app.exception_handler(LoginNeeded)
+async def login_needed(request, error):
+    return problem(401, LOGIN_NEEDED)
+
+
+Token = Annotated[HTTPAuthorizationCredentials | None, Depends(HTTPBearer(auto_error=False))]
+
+
+def current_user(sent: Token):
+    """Every address that shows or changes a user's data depends on this."""
+    if sent is None:
+        raise LoginNeeded
+    with connect() as conn:
+        user = session_user(conn, sent.credentials)
+    if user is None:
+        raise LoginNeeded
+    return user
+
+
+CurrentUser = Annotated[User, Depends(current_user)]
+
+
+@app.exception_handler(Exception)
+async def unexpected(request, error):
+    return failed(error)
+
+
 @app.exception_handler(RequestValidationError)
 async def bad_request(request, error):
+    if request.url.path in ("/login", "/register"):
+        return problem(422, BAD_ACCOUNT)
     if request.url.path == "/devices":
         return problem(422, BAD_DEVICE)
     if request.url.path.startswith("/devices/"):
@@ -142,15 +204,53 @@ def version():
     return {"version": VERSION}
 
 
-@app.get("/devices", response_model=list[Device], responses={500: {"model": Problem}})
-def devices(archived: bool = False):
+@app.post("/register", response_model=LoggedIn, status_code=201,
+          responses={code: {"model": Problem} for code in (409, 422, 500)})
+def add_user(account: Account):
+    with connect() as conn:
+        user_id = register(conn, account.email, account.password)
+        if user_id is None:
+            return problem(409, EMAIL_TAKEN)
+        token = start_session(conn, user_id)
+    return LoggedIn(id=user_id, email=plain_email(account.email), token=token)
+
+
+@app.post("/login", response_model=LoggedIn,
+          responses={code: {"model": Problem} for code in (401, 422, 429, 500)})
+def login(body: Login):
+    with connect() as conn:
+        try:
+            user_id = check_login(conn, body.email, body.password)
+        except TooManyAttempts:
+            return problem(429, WAIT_LOGIN)
+        if user_id is None:
+            return problem(401, WRONG_LOGIN)
+        token = start_session(conn, user_id)
+    return LoggedIn(id=user_id, email=plain_email(body.email), token=token)
+
+
+@app.post("/logout", status_code=204, response_class=Response)
+def logout(sent: Token):
+    if sent:
+        with connect() as conn:
+            end_session(conn, sent.credentials)
+    return Response(status_code=204)
+
+
+@app.get("/me", response_model=Me, responses={401: {"model": Problem}})
+def me(user: CurrentUser):
+    return Me(id=user.id, email=user.email)
+
+
+@app.get("/devices", response_model=list[Device],
+         responses={code: {"model": Problem} for code in (401, 500)})
+def devices(user: CurrentUser, archived: bool = False):
     """List the devices, or with archived=true the ones that were removed and can be restored."""
     try:
         with connect() as conn:
             rows = conn.execute(
-                "SELECT d.id, d.type, d.model, d.nickname, d.status FROM devices d "
-                "JOIN users u ON u.id = d.user_id "
-                "WHERE u.email = %s AND d.archived = %s ORDER BY d.id", (USER_EMAIL, archived)
+                "SELECT id, type, model, nickname, status FROM devices "
+                "WHERE user_id = %s AND archived = %s ORDER BY id", (user.id, archived)
             ).fetchall()
     except Exception as error:
         return failed(error)
@@ -180,9 +280,10 @@ def name_problem(cur, user_id, kind, model, nickname, replaces):
 
 
 @app.post("/devices", response_model=Device, status_code=202,
-          responses={code: {"model": Problem} for code in (422, 500)})
-def add_device(request: Request, file: UploadFile, type: Annotated[ShortText, Form()],
-               model: Annotated[ShortText, Form()], nickname: Annotated[OptionalText, Form()] = "",
+          responses={code: {"model": Problem} for code in (401, 422, 500)})
+def add_device(request: Request, user: CurrentUser, file: UploadFile,
+               type: Annotated[ShortText, Form()], model: Annotated[ShortText, Form()],
+               nickname: Annotated[OptionalText, Form()] = "",
                replaces: Annotated[int | None, Form()] = None):
     """Start reading a manual. replaces: the old device to hide when the new one is ready."""
     if file.size > MAX_PDF_MB * 1024 * 1024 or file.file.read(5) != b"%PDF-":
@@ -193,7 +294,7 @@ def add_device(request: Request, file: UploadFile, type: Annotated[ShortText, Fo
         with open(folder / "manual.pdf", "wb") as target:
             shutil.copyfileobj(file.file, target)
         with connect() as conn, conn.cursor() as cur:
-            user_id = get_user(cur, USER_EMAIL)
+            user_id = user.id
             if replaces is not None and not cur.execute(
                     "SELECT 1 FROM devices WHERE id = %s AND user_id = %s AND NOT archived",
                     (replaces, user_id)).fetchone():
@@ -219,8 +320,8 @@ def add_device(request: Request, file: UploadFile, type: Annotated[ShortText, Fo
 
 
 @app.delete("/devices/{device_id}", status_code=204, response_class=Response,
-            responses={code: {"model": Problem} for code in (404, 409, 500)})
-def remove_device(device_id: int, forever: bool = False):
+            responses={code: {"model": Problem} for code in (401, 404, 409, 500)})
+def remove_device(user: CurrentUser, device_id: int, forever: bool = False):
     """Hide a device, so it can be restored. A failed one has no chunks and is deleted.
 
     forever: delete a device that was already removed, with its chunks. It cannot be restored.
@@ -229,8 +330,7 @@ def remove_device(device_id: int, forever: bool = False):
         with connect() as conn:
             row = conn.execute(
                 "SELECT status FROM devices WHERE id = %s AND archived = %s "
-                "AND user_id = (SELECT id FROM users WHERE email = %s) FOR UPDATE",
-                (device_id, forever, USER_EMAIL)).fetchone()
+                "AND user_id = %s FOR UPDATE", (device_id, forever, user.id)).fetchone()
             if row is None:
                 return problem(404, NO_DEVICE)
             if row[0] == "processing":
@@ -245,20 +345,19 @@ def remove_device(device_id: int, forever: bool = False):
 
 
 @app.post("/devices/{device_id}/restore", response_model=Device,
-          responses={code: {"model": Problem} for code in (404, 409, 500)})
-def restore_device(device_id: int):
+          responses={code: {"model": Problem} for code in (401, 404, 409, 500)})
+def restore_device(user: CurrentUser, device_id: int):
     """Return a removed device to the list. Its chunks were kept, so nothing is read again."""
     try:
         with connect() as conn, conn.cursor() as cur:
-            user_id = get_user(cur, USER_EMAIL)
             row = cur.execute(
                 "SELECT id, type, model, nickname, status FROM devices "
                 "WHERE id = %s AND user_id = %s AND archived FOR UPDATE",
-                (device_id, user_id)).fetchone()
+                (device_id, user.id)).fetchone()
             if row is None:
                 return problem(404, NO_DEVICE)
             _, kind, model, nickname, _ = row
-            if name_problem(cur, user_id, kind, model, nickname, None):
+            if name_problem(cur, user.id, kind, model, nickname, None):
                 return problem(409, RESTORE_TAKEN)
             cur.execute("UPDATE devices SET archived = FALSE WHERE id = %s", (device_id,))
     except Exception as error:
@@ -299,13 +398,15 @@ def read_manual(gemini, device_id, kind, model, folder, replaces):
 
 
 @app.post("/questions", response_model=Answer,
-          responses={code: {"model": Problem} for code in (422, 500, 503)})
-def ask(body: Question, request: Request):
+          responses={code: {"model": Problem} for code in (401, 409, 422, 500, 503)})
+def ask(user: CurrentUser, body: Question, request: Request):
     state = request.app.state
     try:
         with connect() as conn:
+            if not user_devices(conn, user.email):
+                return problem(409, NO_MANUALS)
             kind, text, pages, danger, _ = find_answer(
-                state.openai, state.gemini, conn, USER_EMAIL, body.question, wait=False,
+                state.openai, state.gemini, conn, user.email, body.question, wait=False,
                 history=[(turn.question, turn.reply) for turn in body.history])
     except Busy as error:
         return problem(503, DAILY_LIMIT if error.daily else BUSY, SAFETY if error.danger else None)

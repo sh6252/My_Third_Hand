@@ -1,9 +1,10 @@
 """Chat page for the appliance assistant. The API server (main.py) must be running.
 
-Usage: python -m streamlit run app/ui.py
+Usage: python -m streamlit run app/page.py
 """
 import base64
 import io
+import json
 import os
 import re
 import uuid
@@ -21,8 +22,10 @@ MAX_REPLY = 2000
 MAX_TURNS = 5
 LOGO_FILE = Path(__file__).with_name("Logo.png")
 USER_AVATAR = ":material/person:"       # until a profile picture is uploaded
-# One picture for everybody until there is a login.
-PROFILE_FILE = Path(__file__).resolve().parent.parent / "uploads" / "profile.png"
+UPLOADS = Path(__file__).resolve().parent.parent / "uploads"
+COOKIE = "third_hand_session"            # saved by page.py
+MIN_PASSWORD = 8                         # same limits as the server
+MAX_PASSWORD = 128
 DEVICE_TYPES = ["מקרר", "מקפיא", "תנור", "כיריים", "מיקרוגל", "מדיח כלים", "מכונת כביסה",
                 "מייבש כביסה", "מיקסר", "מזגן", "שואב אבק"]    # suggestions; any type is allowed
 MAX_PDF_MB = 50                          # same limits as the server
@@ -62,6 +65,9 @@ STYLE = """
 
 /* The panel title on the right and the plus button on the left. */
 .st-key-devices_title { direction: rtl; justify-content: space-between; flex-wrap: nowrap; }
+.st-key-account [data-testid="stText"] { direction: ltr; text-align: center; font-size: 0.85rem; }
+[data-testid="stForm"] :is(input, label) { direction: rtl; text-align: right; }
+
 /* A device's name on the right and its remove button on the left. */
 [class*="st-key-confirm_"] { direction: rtl; }
 [class*="st-key-device_"] { direction: rtl; justify-content: space-between; flex-wrap: nowrap; }
@@ -121,7 +127,32 @@ class OldServer(Exception):
     """The server started before its code was last changed."""
 
 
+def start_login(token, user):
+    st.session_state.token, st.session_state.user = token, user
+    st.session_state.new_cookie = token
+
+
+def forget_login():
+    st.session_state.clear()             # nothing of this user stays for the next one
+    st.session_state.token = None        # not read again from the cookie
+    st.session_state.new_cookie = ""
+
+
+def update_cookie():
+    """Ask the browser to save the login, or to delete it. page.py answers this address."""
+    token = st.session_state.pop("new_cookie", None)
+    if token is None:
+        return
+    options = {"method": "POST" if token else "DELETE", "headers": {"X-Third-Hand": "1"}}
+    if token:
+        options["body"] = token
+    st.html(f"<script>fetch('/session', {json.dumps(options)})</script>",
+            unsafe_allow_javascript=True)
+
+
 def call(method, path, **options):
+    token = st.session_state.get("token")
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
     # trust_env=False: a proxy setting must not catch calls to this computer.
     with httpx.Client(base_url=API_URL, timeout=TIMEOUT, trust_env=False) as client:
         # Checked first, so an old server does not start any work. It may not know this address.
@@ -129,7 +160,11 @@ def call(method, path, **options):
         if version.status_code == 404 or (
                 version.is_success and version.json().get("version") != code_version()):
             raise OldServer
-        return client.request(method, path, **options)
+        response = client.request(method, path, headers=headers, **options)
+    if response.status_code == 401 and token:       # the login ended
+        forget_login()
+        st.rerun()
+    return response
 
 
 def ask(question, history):
@@ -156,7 +191,7 @@ def next_history(history, question, reply):
 
 
 @st.cache_resource(max_entries=100, show_spinner=False)
-def saved_chat(chat_id):
+def saved_chat(user_id, chat_id):
     """Return the same chat after a page refresh. It is lost when Streamlit stops."""
     return {"messages": [], "history": []}
 
@@ -177,10 +212,14 @@ def logo():
     return square.resize((400, 400))
 
 
+def profile_file():
+    return UPLOADS / f"profile_{st.session_state.user['id']}.png"
+
+
 def profile_picture():
     """Return the uploaded picture, or a simple icon when there is none."""
     try:
-        with Image.open(PROFILE_FILE) as image:
+        with Image.open(profile_file()) as image:
             return image.copy()
     except OSError:
         return USER_AVATAR
@@ -197,11 +236,11 @@ def save_picture(uploaded):
         circle = Image.new("L", small.size)
         ImageDraw.Draw(circle).ellipse((0, 0, 255, 255), fill=255)
         small.putalpha(circle)
-        PROFILE_FILE.parent.mkdir(exist_ok=True)
+        UPLOADS.mkdir(exist_ok=True)
         # Replace only when the new file is complete, so a failure keeps the old picture.
-        temporary = PROFILE_FILE.with_suffix(".tmp")
+        temporary = profile_file().with_suffix(".tmp")
         small.save(temporary, "PNG")                    # a new file, without camera details
-        temporary.replace(PROFILE_FILE)
+        temporary.replace(profile_file())
     except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
         return False
     return True
@@ -216,10 +255,10 @@ def picture_dialog():
         if save_picture(uploaded):
             st.rerun()                                  # closes the window
         st.warning(BAD_PICTURE)
-    if PROFILE_FILE.exists():
+    if profile_file().exists():
         st.image(profile_picture(), width=96)
         if st.button("הסרת התמונה"):
-            PROFILE_FILE.unlink(missing_ok=True)
+            profile_file().unlink(missing_ok=True)
             st.rerun()
 
 
@@ -251,6 +290,73 @@ def show_welcome():
             <p>לא מתקנת במקומך, אבל תמיד יודעת למצוא את התשובה</p>
         </div>
     """)
+
+
+def sign_in(path, email, password):
+    """Log in or register. Return a message to show when it did not work."""
+    try:
+        response = call("POST", path, json={"email": email, "password": password})
+        data = response.json()
+    except httpx.ConnectError:
+        return SERVER_OFF
+    except OldServer:
+        return SERVER_OLD
+    except (httpx.HTTPError, ValueError):
+        return FAILED
+    if not response.is_success:
+        return data.get("message", FAILED)
+    start_login(data["token"], {"id": data["id"], "email": data["email"]})
+    st.rerun()
+
+
+def choose_form(new):
+    st.session_state.registering = new
+
+
+def show_login():
+    new = st.session_state.get("registering", False)
+    with st.container(horizontal_alignment="center"):
+        with st.form("register" if new else "login", width=380):
+            email = st.text_input("אימייל", max_chars=254, autocomplete="username")
+            password = st.text_input(
+                f"סיסמה, לפחות {MIN_PASSWORD} תווים" if new else "סיסמה", type="password",
+                max_chars=MAX_PASSWORD, autocomplete="new-password" if new else "current-password")
+            again = st.text_input("אותה סיסמה שוב", type="password", max_chars=MAX_PASSWORD,
+                                  autocomplete="new-password") if new else password
+            sent = st.form_submit_button("הרשמה" if new else "כניסה", type="primary",
+                                         width="stretch")
+            if sent:
+                if not (email.strip() and password):
+                    st.warning("כדאי למלא אימייל וסיסמה.")
+                elif again != password:
+                    st.warning("שתי הסיסמאות לא זהות.")
+                else:
+                    st.warning(sign_in("/register" if new else "/login", email, password))
+        st.button("כבר יש חשבון? לכניסה" if new else "עוד אין חשבון? להרשמה", type="tertiary",
+                  on_click=choose_form, args=(not new,))
+
+
+def load_user():
+    """Return a message to show when the user's details cannot be loaded."""
+    try:
+        response = call("GET", "/me")
+        response.raise_for_status()
+        st.session_state.user = response.json()
+    except httpx.ConnectError:
+        return SERVER_OFF
+    except OldServer:
+        return SERVER_OLD
+    except (httpx.HTTPError, ValueError):
+        return FAILED
+
+
+def log_out():
+    try:
+        call("POST", "/logout")
+    except (httpx.HTTPError, OldServer):
+        pass                                            # this browser forgets it anyway
+    forget_login()
+    new_chat()
 
 
 def as_markdown(text):
@@ -432,6 +538,17 @@ def show_devices():
 
 st.set_page_config(page_title="היד השלישית שלי", page_icon=logo())
 st.html(STYLE)
+if "token" not in st.session_state:      # a new tab or a refresh
+    st.session_state.token = st.context.cookies.get(COOKIE)
+update_cookie()
+if not st.session_state.token:
+    show_welcome()
+    show_login()
+    st.stop()
+if "user" not in st.session_state and (trouble := load_user()):
+    show_welcome()
+    st.warning(trouble)
+    st.stop()
 if "chat" not in st.query_params:        # the address keeps the chat's id
     new_chat()
 
@@ -443,8 +560,11 @@ with st.sidebar:
             choose_to_delete(None)                      # forget a question from last time
             removed_dialog()
         st.button("שיחה חדשה", use_container_width=True, on_click=new_chat)
+        with st.container(key="account", gap=None):
+            st.text(st.session_state.user["email"])
+            st.button("התנתקות", type="tertiary", width="stretch", on_click=log_out)
 show_profile_button()
-chat = saved_chat(st.query_params["chat"])
+chat = saved_chat(st.session_state.user["id"], st.query_params["chat"])
 
 typed = st.chat_input("מה תרצו לשאול?", max_chars=MAX_QUESTION)
 if not chat["messages"] and not typed:
