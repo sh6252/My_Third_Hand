@@ -4,7 +4,7 @@
   {"id": 2, "question": "יש ריח רע במקרר, איך מטפלים ומנקים?", "device": "מקרר",
    "expected": [{"page": 33, "contains": "עולה ריח רע"}, {"page": 31, "contains": "לנקות את חלקו"}]},
   {"id": 3, "question": "יוצא ריח שרוף מהמיקסר, למה?", "device": "מיקסר",
-   "expected": []},
+   "expected": [{"page": 3, "contains": "אין להשתמש במכשיר פגום"}]},
   {"id": 4, "question": "המקרר עושה קולות תקתוק, זה תקין?", "device": "מקרר",
    "expected": [{"page": 32, "contains": "תקתוק"}]},
   {"id": 5, "question": "לא יוצאים מים מהמתקן, מה לבדוק?", "device": "מקרר",
