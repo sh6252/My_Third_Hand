@@ -1,4 +1,5 @@
 """Adding a manual, and removing or restoring a device."""
+import subprocess
 import time
 
 import pymupdf
@@ -36,6 +37,19 @@ def test_uploaded_manual_answers_a_question(user, openai):
     answer = user.ask("the oven light is off").json()
     assert answer["type"] == "answer"
     assert answer["sources"] == [{"device": "oven", "page": 2}]
+
+
+def test_reading_does_not_use_the_servers_input(user, monkeypatch):
+    """A server without a window can have a broken input, and then the process cannot start."""
+    inputs, run = [], subprocess.run
+
+    def recorded(*args, **options):
+        inputs.append(options.get("stdin"))
+        return run(*args, **options)
+
+    monkeypatch.setattr(subprocess, "run", recorded)
+    assert wait_until_read(user, user.upload(pdf()).json()["id"])["status"] == "ready"
+    assert inputs == [subprocess.DEVNULL]
 
 
 def test_new_manual_hides_the_device_it_replaces(user):

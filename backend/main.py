@@ -394,7 +394,9 @@ def read_manual(gemini, device_id, kind, model, folder, replaces):
             subprocess.run(
                 [sys.executable, str(EXTRACT), "manual.pdf", f"--device={kind}", f"--model={model}"],
                 cwd=folder, env={**os.environ, "PYTHONUTF8": "1"}, timeout=EXTRACT_TIMEOUT,
-                check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                # No input: a server without a window may have a broken one to pass on.
+                check=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL)
             chunks = read_chunks(folder / "chunks_manual.jsonl")
             with connect() as conn:
                 with conn.cursor() as cur:
