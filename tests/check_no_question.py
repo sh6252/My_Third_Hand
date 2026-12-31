@@ -7,6 +7,7 @@ sentence. Read the text yourself.
 """
 import argparse
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -37,27 +38,33 @@ TALKS = [
 ]
 
 
+def run(client, gemini, email, talk):
+    """Return the printed conversation and how many replies were as expected."""
+    lines, history, good = [], [], 0
+    with connect() as conn:              # one for each conversation, they run together
+        for question, wanted, wanted_danger in talk:
+            kind, text, pages, danger, second = find_answer(
+                client, gemini, conn, email, question, history=history)
+            ok = kind in wanted and danger == wanted_danger
+            good += ok
+            lines.append(f"\n> {question}\n--- {kind}, {'ok' if ok else 'WRONG'}"
+                         f"{', second search' if second else ''}\n{text}\n{pages}"
+                         + (f"\n{SAFETY}" if danger else ""))
+            history = [*history, (question, text)][-5:]
+    return "\n".join(lines), good
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--email", required=True)
     args = parser.parse_args()
 
     client, gemini = openai_client(), gemini_client()
-    good = total = 0
-    with connect() as conn:
-        for number, talk in enumerate(TALKS, start=1):
-            print(f"\n######## conversation {number}")
-            history = []
-            for question, wanted, wanted_danger in talk:
-                kind, text, pages, danger, second = find_answer(
-                    client, gemini, conn, args.email, question, history=history)
-                ok = kind in wanted and danger == wanted_danger
-                good, total = good + ok, total + 1
-                print(f"\n> {question}\n--- {kind}, {'ok' if ok else 'WRONG'}"
-                      f"{', second search' if second else ''}\n{text}\n{pages}"
-                      + (f"\n{SAFETY}" if danger else ""))
-                history = [*history, (question, text)][-5:]
-    print(f"\n######## {good} of {total} ok")
+    with ThreadPoolExecutor(max_workers=len(TALKS)) as pool:
+        results = list(pool.map(lambda talk: run(client, gemini, args.email, talk), TALKS))
+    for number, (text, _) in enumerate(results, start=1):
+        print(f"\n######## conversation {number}\n{text}")
+    print(f"\n######## {sum(good for _, good in results)} of {sum(map(len, TALKS))} ok")
 
 
 if __name__ == "__main__":

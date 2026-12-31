@@ -24,15 +24,17 @@ REPHRASE_MODEL = "gpt-6-luna"         # only suggests search phrases, never answ
 TOP_K = 6
 SEARCH_TURNS = 2                         # earlier messages added to the search text
 NOT_FOUND = "לא מצאתי בחוברת, כדאי לפנות לשירות."
-# Replies to a message that asks nothing. Fixed, so the model cannot add advice to them.
+# Replies to a message that asks nothing. The model gets them as examples and words its own.
+# They are sent as they are only when its text is empty or too long to be a short reply.
 NO_QUESTION = {
     "solved": "מצוין, טוב לשמוע שהבעיה נפתרה! אם יש עוד שאלה על המכשירים, אפשר לכתוב כאן.",
-    "small_talk": "בשמחה! אפשר לכתוב כאן כל שאלה על המכשירים.",
+    "small_talk": "אפשר לכתוב כאן כל שאלה על המכשירים, ואשמח לעזור.",
 }
+MAX_SHORT_REPLY = 200
 SAFETY = ("ליתר ביטחון, כדאי לכבות את המכשיר ולנתק אותו מהחשמל. "
           "לא כדאי להשתמש בו שוב לפני בדיקה של שירות.")
 
-INSTRUCTIONS = """\
+INSTRUCTIONS = f"""\
 You help people with faults in their home appliances. You get the user's question, \
 a list of the appliances they own, and numbered excerpts from the instruction manuals.
 
@@ -56,7 +58,9 @@ value from the row and column that match the question.
    If the user asks which setting to choose and the excerpts give only the available range or \
 values to avoid, use "answer": give them, and say that the manual does not recommend one value.
 3. For "answer", list in "sources" the numbers of the excerpts you used. Otherwise leave it empty.
-4. If an excerpt has a safety warning that matters for this question, include it.
+4. If an excerpt has a safety warning that matters for this question, include what it says to \
+do or to avoid. Leave out a sentence that only refers to another chapter or to the safety \
+information, because the user does not see the manual.
 5. Some excerpts contain text recognition errors. If an important number or word is unclear, \
 say so instead of completing it yourself.
 6. Set "danger" to true only if the user describes a burning smell, smoke, sparks or an \
@@ -66,7 +70,13 @@ electric shock.
 Style: write "text" in simple, short Hebrew. Use gender-neutral wording, such as "כדאי לבדוק". \
 Use short numbered steps when there is more than one action. Do not mention page numbers or \
 excerpt numbers in the text; they are added separately. Write a temperature below zero in words, \
-such as "5 מעלות מתחת לאפס", never with a minus sign. For "not_found", "solved" and "small_talk", leave "text" empty.
+such as "5 מעלות מתחת לאפס", never with a minus sign. For "not_found", leave "text" empty.
+For "solved" and "small_talk", write one or two short, warm sentences that fit what the user \
+wrote and the conversation. Word them yourself, in the spirit of these examples:
+- "solved": {NO_QUESTION["solved"]}
+- "small_talk": {NO_QUESTION["small_talk"]}
+Return a greeting to a greeting, and "בשמחה" to thanks. Do not add advice, facts about the \
+appliance or a guess why it works again, and never say that it is safe to use.
 """
 
 # Added only when there are earlier messages.
@@ -306,7 +316,7 @@ def write_answer(client, question, devices, chunks, model=MODEL, history=()):
             kind = "not_found"           # an answer without a source is not trusted
     if kind == "not_found":
         text, pages = NOT_FOUND, []
-    elif kind in NO_QUESTION:
+    elif kind in NO_QUESTION and not 0 < len(text) <= MAX_SHORT_REPLY:
         text = NO_QUESTION[kind]
     return kind, text, pages, reply.danger
 
