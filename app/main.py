@@ -14,7 +14,7 @@ from pathlib import Path
 from threading import Lock, Thread
 from typing import Annotated, Literal
 
-from fastapi import FastAPI, Form, Request, UploadFile
+from fastapi import FastAPI, Form, Request, Response, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, StringConstraints
@@ -38,6 +38,10 @@ BAD_PDF = f"הקובץ צריך להיות PDF, עד {MAX_PDF_MB} מגה."
 NAME_NEEDED = "כבר יש מכשיר מאותו סוג ודגם. כדאי לתת למכשיר החדש שם, למשל לפי המקום שלו בבית."
 NAME_TAKEN = "כבר יש מכשיר מאותו סוג בשם הזה. כדאי לבחור שם אחר."
 BAD_OLD_DEVICE = "המכשיר הישן לא נמצא. כדאי לרענן את הדף ולנסות שוב."
+NO_DEVICE = "המכשיר לא נמצא. כדאי לרענן את הדף ולנסות שוב."
+STILL_READING = "עדיין קוראים את החוברת הזו. אפשר להסיר את המכשיר כשהקריאה תסתיים."
+RESTORE_TAKEN = ("כבר יש ברשימה מכשיר מאותו סוג בשם הזה. "
+                 "כדי להחזיר את המכשיר הזה, צריך קודם להסיר את זה שברשימה.")
 STATUS_MESSAGES = {
     "processing": "קוראים את החוברת. זה יכול לקחת כמה דקות.",
     "failed": "לא הצלחנו לקלוט את החוברת. כדאי לבדוק את הקובץ ולהעלות אותו שוב.",
@@ -127,6 +131,8 @@ def failed(error):
 async def bad_request(request, error):
     if request.url.path == "/devices":
         return problem(422, BAD_DEVICE)
+    if request.url.path.startswith("/devices/"):
+        return problem(404, NO_DEVICE)
     in_history = any("history" in e["loc"] for e in error.errors())
     return problem(422, BAD_HISTORY if in_history else BAD_QUESTION)
 
@@ -137,13 +143,14 @@ def version():
 
 
 @app.get("/devices", response_model=list[Device], responses={500: {"model": Problem}})
-def devices():
+def devices(archived: bool = False):
+    """List the devices, or with archived=true the ones that were removed and can be restored."""
     try:
         with connect() as conn:
             rows = conn.execute(
                 "SELECT d.id, d.type, d.model, d.nickname, d.status FROM devices d "
                 "JOIN users u ON u.id = d.user_id "
-                "WHERE u.email = %s AND NOT d.archived ORDER BY d.id", (USER_EMAIL,)
+                "WHERE u.email = %s AND d.archived = %s ORDER BY d.id", (USER_EMAIL, archived)
             ).fetchall()
     except Exception as error:
         return failed(error)
@@ -208,6 +215,51 @@ def add_device(request: Request, file: UploadFile, type: Annotated[ShortText, Fo
     # A daemon thread, so closing the server does not wait for a long manual.
     Thread(target=read_manual, daemon=True,
            args=(request.app.state.gemini, row[0], type, model, folder, replaces)).start()
+    return as_device(*row)
+
+
+@app.delete("/devices/{device_id}", status_code=204, response_class=Response,
+            responses={code: {"model": Problem} for code in (404, 409, 500)})
+def remove_device(device_id: int):
+    """Hide a device, so it can be restored. A failed one has no chunks and is deleted."""
+    try:
+        with connect() as conn:
+            row = conn.execute(
+                "SELECT status FROM devices WHERE id = %s AND NOT archived "
+                "AND user_id = (SELECT id FROM users WHERE email = %s) FOR UPDATE",
+                (device_id, USER_EMAIL)).fetchone()
+            if row is None:
+                return problem(404, NO_DEVICE)
+            if row[0] == "processing":
+                return problem(409, STILL_READING)
+            if row[0] == "ready":
+                conn.execute("UPDATE devices SET archived = TRUE WHERE id = %s", (device_id,))
+            else:
+                conn.execute("DELETE FROM devices WHERE id = %s", (device_id,))
+    except Exception as error:
+        return failed(error)
+    return Response(status_code=204)
+
+
+@app.post("/devices/{device_id}/restore", response_model=Device,
+          responses={code: {"model": Problem} for code in (404, 409, 500)})
+def restore_device(device_id: int):
+    """Return a removed device to the list. Its chunks were kept, so nothing is read again."""
+    try:
+        with connect() as conn, conn.cursor() as cur:
+            user_id = get_user(cur, USER_EMAIL)
+            row = cur.execute(
+                "SELECT id, type, model, nickname, status FROM devices "
+                "WHERE id = %s AND user_id = %s AND archived FOR UPDATE",
+                (device_id, user_id)).fetchone()
+            if row is None:
+                return problem(404, NO_DEVICE)
+            _, kind, model, nickname, _ = row
+            if name_problem(cur, user_id, kind, model, nickname, None):
+                return problem(409, RESTORE_TAKEN)
+            cur.execute("UPDATE devices SET archived = FALSE WHERE id = %s", (device_id,))
+    except Exception as error:
+        return failed(error)
     return as_device(*row)
 
 

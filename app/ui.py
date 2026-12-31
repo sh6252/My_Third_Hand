@@ -62,6 +62,8 @@ STYLE = """
 
 /* The panel title on the right and the plus button on the left. */
 .st-key-devices_title { direction: rtl; justify-content: space-between; flex-wrap: nowrap; }
+/* A device's name on the right and its remove button on the left. */
+[class*="st-key-device_"] { direction: rtl; justify-content: space-between; flex-wrap: nowrap; }
 [data-testid="stSidebar"] [data-testid="stCaptionContainer"] { color: #12403d; opacity: 1; }
 [data-testid="stDialog"] :is(input, label) { direction: rtl; text-align: right; }
 [data-testid="InputInstructions"] { display: none; }     /* an English hint that covers the text */
@@ -268,10 +270,10 @@ def show(message):
                 f"חוברת ה{as_plain(s['device'])}, עמ' {s['page']}" for s in message["sources"]))
 
 
-def get_devices():
+def get_devices(archived=False):
     """Return the devices, or a message to show when they cannot be loaded."""
     try:
-        response = call("GET", "/devices")
+        response = call("GET", "/devices", params={"archived": archived})
         response.raise_for_status()
         return response.json(), None
     except httpx.ConnectError:
@@ -287,6 +289,25 @@ def as_plain(text):
     return re.sub(r"([\\`*_{}\[\]<>#$~:!|])", r"\\\1", text)
 
 
+def change_devices(method, path, **options):
+    """Return a message to show, or None when the server accepted the change."""
+    try:
+        response = call(method, path, **options)
+        return None if response.is_success else response.json().get("message", FAILED)
+    except httpx.ConnectError:
+        return SERVER_OFF
+    except OldServer:
+        return SERVER_OLD
+    except (httpx.HTTPError, ValueError):
+        return FAILED
+
+
+def show_name(device):
+    name = as_plain(device["nickname"] or device["type"])
+    kind = f"{as_plain(device['type'])} " if device["nickname"] else ""
+    st.markdown(f"**{name}**  \n{kind}{as_plain(device['model'])}")
+
+
 def show_device_list():
     # The page loads the devices once. Only a refresh of this list loads them again.
     devices, problem = st.session_state.pop("loaded_devices", None) or get_devices()
@@ -295,9 +316,15 @@ def show_device_list():
     elif not devices:
         st.markdown("עוד אין מכשירים. אפשר להוסיף בלחיצה על +")
     for device in devices:
-        name = as_plain(device["nickname"] or device["type"])
-        kind = f"{as_plain(device['type'])} " if device["nickname"] else ""
-        st.markdown(f"**{name}**  \n{kind}{as_plain(device['model'])}")
+        with st.container(key=f"device_{device['id']}", horizontal=True,
+                          vertical_alignment="center"):
+            show_name(device)
+            if device["status"] != "processing" and st.button(
+                    "", icon=":material/delete:", help="הסרת המכשיר", type="tertiary",
+                    key=f"remove_{device['id']}"):
+                # Opened by the whole page: a refresh of this list would close the window.
+                st.session_state.device_to_remove = device
+                st.rerun()
         if device["message"]:
             st.caption(("⏳ " if device["status"] == "processing" else "⚠️ ") + device["message"])
 
@@ -307,16 +334,39 @@ def send_device(file, kind, model, nickname, replaces):
     data = {"type": kind, "model": model, "nickname": nickname}
     if replaces is not None:
         data["replaces"] = str(replaces)
-    try:
-        response = call("POST", "/devices", data=data,
-                        files={"file": ("manual.pdf", file.getvalue(), "application/pdf")})
-        return None if response.status_code == 202 else response.json().get("message", FAILED)
-    except httpx.ConnectError:
-        return SERVER_OFF
-    except OldServer:
-        return SERVER_OLD
-    except (httpx.HTTPError, ValueError):
-        return FAILED
+    return change_devices("POST", "/devices", data=data,
+                          files={"file": ("manual.pdf", file.getvalue(), "application/pdf")})
+
+
+@st.dialog("הסרת מכשיר")
+def remove_dialog(device):
+    show_name(device)
+    if device["status"] == "ready":
+        st.markdown("להסיר את המכשיר מהרשימה? התשובות לא יתבססו יותר על החוברת שלו. "
+                    "אפשר להחזיר אותו אחר כך דרך \"מכשירים שהוסרו\".")
+    else:
+        st.markdown("להסיר מהרשימה? החוברת הזו לא נקלטה, ולכן אין מה להחזיר אחר כך.")
+    if st.button("הסרה", type="primary", width="stretch"):
+        if problem := change_devices("DELETE", f"/devices/{device['id']}"):
+            st.warning(problem)
+        else:
+            st.rerun()                                  # closes the window
+
+
+@st.dialog("מכשירים שהוסרו")
+def removed_dialog():
+    devices, problem = get_devices(archived=True)
+    for device in devices:
+        with st.container(key=f"device_removed_{device['id']}", horizontal=True,
+                          vertical_alignment="center"):
+            show_name(device)
+            restore = st.button("החזרה", key=f"restore_{device['id']}")
+        if restore:
+            problem = change_devices("POST", f"/devices/{device['id']}/restore")
+            if not problem:
+                st.rerun()                              # closes the window
+    if problem:
+        st.warning(problem)
 
 
 @st.dialog("הוספת מכשיר")
@@ -348,13 +398,17 @@ def device_dialog():
 
 
 def show_devices():
+    """Show the devices panel. Return False when the devices could not be loaded."""
     with st.container(key="devices_title", horizontal=True, vertical_alignment="center"):
         st.header("המכשירים שלי", width="content")
         if st.button("", icon=":material/add:", help="הוספת מכשיר", key="add_device"):
             device_dialog()
-    st.session_state.loaded_devices = devices, _ = get_devices()
+    st.session_state.loaded_devices = devices, problem = get_devices()
     reading = any(d["status"] == "processing" for d in devices)
     st.fragment(show_device_list, run_every=REFRESH_SECONDS if reading else None)()
+    if device := st.session_state.pop("device_to_remove", None):
+        remove_dialog(device)
+    return not problem
 
 
 st.set_page_config(page_title="היד השלישית שלי", page_icon=logo())
@@ -363,8 +417,11 @@ if "chat" not in st.query_params:        # the address keeps the chat's id
     new_chat()
 
 with st.sidebar:
-    show_devices()
+    loaded = show_devices()
     with st.container(key="panel_bottom"):
+        if loaded and get_devices(archived=True)[0] and st.button(
+                "מכשירים שהוסרו", type="tertiary", width="stretch"):
+            removed_dialog()
         st.button("שיחה חדשה", use_container_width=True, on_click=new_chat)
 show_profile_button()
 chat = saved_chat(st.query_params["chat"])
