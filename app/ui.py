@@ -13,6 +13,8 @@ import httpx
 import streamlit as st
 from PIL import Image, ImageDraw, ImageOps
 
+from code_version import code_version
+
 API_URL = os.environ.get("API_URL", "http://127.0.0.1:8000")
 MAX_QUESTION = 500                       # same limits as the server
 MAX_REPLY = 2000
@@ -31,6 +33,7 @@ MAX_PICTURE_PIXELS = 50_000_000
 BAD_PICTURE = "לא ניתן לקרוא את הקובץ הזה. כדאי לבחור תמונת PNG או JPG אחרת."
 TIMEOUT = httpx.Timeout(120, connect=5)
 SERVER_OFF = "השרת לא פועל. כדאי להפעיל אותו ולנסות שוב."
+SERVER_OLD = "השרת מריץ גרסה ישנה. כדאי לסגור אותו ולהפעיל מחדש."
 FAILED = "יש תקלה כרגע, כדאי לנסות שוב מאוחר יותר."
 
 # Only the texts are right to left: turning the whole page breaks Streamlit's side panel.
@@ -111,9 +114,18 @@ STYLE = """
 """
 
 
+class OldServer(Exception):
+    """The server started before its code was last changed."""
+
+
 def call(method, path, **options):
     # trust_env=False: a proxy setting must not catch calls to this computer.
     with httpx.Client(base_url=API_URL, timeout=TIMEOUT, trust_env=False) as client:
+        # Checked first, so an old server does not start any work. It may not know this address.
+        version = client.get("/version")
+        if version.status_code == 404 or (
+                version.is_success and version.json().get("version") != code_version()):
+            raise OldServer
         return client.request(method, path, **options)
 
 
@@ -124,6 +136,8 @@ def ask(question, history):
         data = response.json()
     except httpx.ConnectError:
         return {"type": "error", "text": SERVER_OFF}
+    except OldServer:
+        return {"type": "error", "text": SERVER_OLD}
     except (httpx.HTTPError, ValueError):
         return {"type": "error", "text": FAILED}
     if response.status_code != 200:
@@ -262,6 +276,8 @@ def get_devices():
         return response.json(), None
     except httpx.ConnectError:
         return [], SERVER_OFF
+    except OldServer:
+        return [], SERVER_OLD
     except (httpx.HTTPError, ValueError):
         return [], FAILED
 
@@ -297,6 +313,8 @@ def send_device(file, kind, model, nickname, replaces):
         return None if response.status_code == 202 else response.json().get("message", FAILED)
     except httpx.ConnectError:
         return SERVER_OFF
+    except OldServer:
+        return SERVER_OLD
     except (httpx.HTTPError, ValueError):
         return FAILED
 

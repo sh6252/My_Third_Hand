@@ -20,6 +20,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, StringConstraints
 
 from answer import SAFETY, Busy, find_answer, openai_client
+from code_version import code_version
 from embed_chunks import embed_pieces, embed_whole, gemini_client, is_daily_limit
 from load_chunks import connect, get_user, read_chunks, replace_chunks
 
@@ -43,6 +44,8 @@ STATUS_MESSAGES = {
 BUSY = "יש עומס כרגע, כדאי לנסות שוב בעוד דקה."
 DAILY_LIMIT = "המכסה היומית נגמרה, כדאי לנסות שוב מחר."
 FAILED = "יש תקלה כרגע, כדאי לנסות שוב מאוחר יותר."
+
+VERSION = code_version()                 # of the code that this server runs
 
 log = logging.getLogger("uvicorn.error")
 
@@ -124,6 +127,11 @@ async def bad_request(request, error):
         return problem(422, BAD_DEVICE)
     in_history = any("history" in e["loc"] for e in error.errors())
     return problem(422, BAD_HISTORY if in_history else BAD_QUESTION)
+
+
+@app.get("/version")
+def version():
+    return {"version": VERSION}
 
 
 @app.get("/devices", response_model=list[Device], responses={500: {"model": Problem}})
