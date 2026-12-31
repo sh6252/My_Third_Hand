@@ -21,9 +21,19 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field, StringConstraints
 
 from backend.answer import SAFETY, Busy, find_answer, openai_client, user_devices
-from backend.auth import (MAX_PASSWORD, MIN_PASSWORD, WAIT_MINUTES, TooManyAttempts, User,
-                          check_login, end_session, plain_email, register, session_user,
-                          start_session)
+from backend.auth import (
+    MAX_PASSWORD,
+    MIN_PASSWORD,
+    WAIT_MINUTES,
+    TooManyAttempts,
+    User,
+    check_login,
+    end_session,
+    plain_email,
+    register,
+    session_user,
+    start_session,
+)
 from backend.code_version import code_version
 from backend.embed_chunks import embed_pieces, embed_whole, gemini_client, is_daily_limit
 from backend.load_chunks import connect, read_chunks, replace_chunks

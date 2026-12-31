@@ -11,7 +11,7 @@ import os
 import re
 import subprocess
 from collections import Counter
-from functools import lru_cache
+from functools import cache
 from pathlib import Path
 from statistics import median
 
@@ -71,7 +71,7 @@ def cell_text(words, box):
         for word in sorted(row, key=lambda w: -w[2]):
             left = groups[-1][0] if groups else None
             tight = left is not None and left[0] - word[2] < 1.5
-            both = lambda pattern: left and re.search(pattern, left[4]) and re.search(pattern, word[4])
+            both = lambda pattern: left and re.search(pattern, left[4]) and re.search(pattern, word[4])   # noqa: B023 (used only in this round)
             hebrew = left and re.search("[א-ת]", left[4] + word[4])
             if not hebrew and (both("[A-Za-z]") or (tight and both(r"^[\w°.,%/\-]+$"))):
                 groups[-1].insert(0, word)
@@ -234,7 +234,7 @@ def printed_numbers(pages):
 
 
 # ---------- כותרות ----------
-@lru_cache(maxsize=None)
+@cache
 def page_spans(page):
     return [s for block in page.get_text("dict")["blocks"] for line in block.get("lines", [])
             if abs(line["dir"][0]) > 0.9 for s in line["spans"] if s["text"].strip()]
@@ -336,7 +336,7 @@ def find_gutter(page, box):
     return (a + b) / 2
 
 
-@lru_cache(maxsize=None)
+@cache
 def full_rules(page):
     """קווים מאוזנים שחוצים את כל רוחב הטקסט, וקווים חלקיים שביניהם.
 
@@ -368,7 +368,7 @@ def ruled_tables(rules):
     return tables
 
 
-@lru_cache(maxsize=None)
+@cache
 def letters(page):
     """המיקום של כל אות בעמוד. הקובץ מצמיד לפעמים שני תאים, והאותיות עצמן מדויקות."""
     return [c["bbox"] for block in page.get_text("rawdict")["blocks"] for line in block.get("lines", [])
@@ -395,7 +395,7 @@ def is_row(page, y0, y1, columns):
     return len(filled) >= 2
 
 
-@lru_cache(maxsize=None)
+@cache
 def open_tables(page):
     """טבלאות עם קווים מאוזנים בלבד. מחזיר לכל אחת את הגבהים של השורות שלה."""
     full, _ = full_rules(page)
@@ -446,7 +446,7 @@ def caption_top(page, y0, y1):
     return top - 1 if max(s["bbox"][3] for row in rows[:-1] for s in row) <= top + 1 else None
 
 
-@lru_cache(maxsize=None)
+@cache
 def regions(page):
     """מחלק את העמוד לאזורים לפי סדר הקריאה: הטור הימני ואחריו השמאלי.
 

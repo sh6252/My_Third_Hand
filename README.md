@@ -83,7 +83,7 @@ powershell -ExecutionPolicy Bypass -File .\start.ps1
 
 <div dir="rtl">
 
-החוברות עצמן לא נמצאות כאן, כי הן שייכות ליצרנים. קובצי הבדיקה בתיקייה `tests` מתאימים לחוברות של Samsung RT58/RT62 ו-Kenwood KMC570.
+החוברות עצמן לא נמצאות כאן, כי הן שייכות ליצרנים. הסקריפטים `check_*.py` בתיקייה `tests` מתאימים לחוברות של Samsung RT58/RT62 ו-Kenwood KMC570.
 
 ## מבנה הפרויקט
 
@@ -92,7 +92,24 @@ powershell -ExecutionPolicy Bypass -File .\start.ps1
 | `backend` | השרת (FastAPI): חילוץ הטקסט מהחוברות, וקטורים, חיפוש, תשובות והתחברות |
 | `frontend` | הדף (Streamlit), הלוגו והגופן. פונה לשרת בכתובות HTTP |
 | `db` | הטבלאות (SQL) |
-| `tests` | שאלות הבדיקה והסקריפטים שמריצים אותן |
+| `tests` | בדיקות אוטומטיות של השרת (`test_*.py`), ושאלות למדידת איכות התשובות (`check_*.py`) |
+| `.github/workflows` | הבדיקות שרצות ב-GitHub בכל דחיפה |
+
+## בדיקות אוטומטיות
+
+בכל דחיפה GitHub Actions בודק את הקוד (Ruff), מחפש מפתחות בהיסטוריה (Gitleaks) ומריץ את בדיקות השרת. הבדיקות משתמשות במסד זמני ובמודלים מדומים, ולכן לא צריך מפתחות. איכות התשובות נמדדת בנפרד, בהרצה ידנית מול המודלים האמיתיים.
+
+להרצה במחשב, כשהמסד פועל ו-Poppler מותקן:
+
+</div>
+
+```powershell
+python -m pip install -r requirements-dev.txt
+python -m ruff check .
+python -m pytest
+```
+
+<div dir="rtl">
 
 ## מגבלות
 
