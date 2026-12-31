@@ -220,19 +220,22 @@ def add_device(request: Request, file: UploadFile, type: Annotated[ShortText, Fo
 
 @app.delete("/devices/{device_id}", status_code=204, response_class=Response,
             responses={code: {"model": Problem} for code in (404, 409, 500)})
-def remove_device(device_id: int):
-    """Hide a device, so it can be restored. A failed one has no chunks and is deleted."""
+def remove_device(device_id: int, forever: bool = False):
+    """Hide a device, so it can be restored. A failed one has no chunks and is deleted.
+
+    forever: delete a device that was already removed, with its chunks. It cannot be restored.
+    """
     try:
         with connect() as conn:
             row = conn.execute(
-                "SELECT status FROM devices WHERE id = %s AND NOT archived "
+                "SELECT status FROM devices WHERE id = %s AND archived = %s "
                 "AND user_id = (SELECT id FROM users WHERE email = %s) FOR UPDATE",
-                (device_id, USER_EMAIL)).fetchone()
+                (device_id, forever, USER_EMAIL)).fetchone()
             if row is None:
                 return problem(404, NO_DEVICE)
             if row[0] == "processing":
                 return problem(409, STILL_READING)
-            if row[0] == "ready":
+            if row[0] == "ready" and not forever:
                 conn.execute("UPDATE devices SET archived = TRUE WHERE id = %s", (device_id,))
             else:
                 conn.execute("DELETE FROM devices WHERE id = %s", (device_id,))

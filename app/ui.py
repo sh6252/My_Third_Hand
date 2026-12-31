@@ -63,6 +63,7 @@ STYLE = """
 /* The panel title on the right and the plus button on the left. */
 .st-key-devices_title { direction: rtl; justify-content: space-between; flex-wrap: nowrap; }
 /* A device's name on the right and its remove button on the left. */
+[class*="st-key-confirm_"] { direction: rtl; }
 [class*="st-key-device_"] { direction: rtl; justify-content: space-between; flex-wrap: nowrap; }
 [data-testid="stSidebar"] [data-testid="stCaptionContainer"] { color: #12403d; opacity: 1; }
 [data-testid="stDialog"] :is(input, label) { direction: rtl; text-align: right; }
@@ -353,6 +354,11 @@ def remove_dialog(device):
             st.rerun()                                  # closes the window
 
 
+def choose_to_delete(device_id):
+    """Ask again before deleting this device forever. None: do not delete."""
+    st.session_state.device_to_delete = device_id
+
+
 @st.dialog("מכשירים שהוסרו")
 def removed_dialog():
     devices, problem = get_devices(archived=True)
@@ -360,9 +366,22 @@ def removed_dialog():
         with st.container(key=f"device_removed_{device['id']}", horizontal=True,
                           vertical_alignment="center"):
             show_name(device)
-            restore = st.button("החזרה", key=f"restore_{device['id']}")
-        if restore:
-            problem = change_devices("POST", f"/devices/{device['id']}/restore")
+            with st.container(horizontal=True, width="content"):
+                restore = st.button("החזרה", key=f"restore_{device['id']}")
+                st.button("", icon=":material/delete:", help="מחיקה לתמיד", type="tertiary",
+                          key=f"delete_{device['id']}", on_click=choose_to_delete,
+                          args=(device["id"],))
+        delete = False
+        if st.session_state.get("device_to_delete") == device["id"]:
+            st.warning("למחוק לתמיד את המכשיר ואת החוברת שלו? אי אפשר לבטל את המחיקה.")
+            with st.container(key=f"confirm_{device['id']}", horizontal=True):
+                delete = st.button("מחיקה לתמיד", type="primary", key=f"forever_{device['id']}")
+                st.button("ביטול", key=f"cancel_{device['id']}", on_click=choose_to_delete,
+                          args=(None,))
+        if restore or delete:
+            path = f"/devices/{device['id']}"
+            problem = (change_devices("DELETE", path, params={"forever": True}) if delete
+                       else change_devices("POST", f"{path}/restore"))
             if not problem:
                 st.rerun()                              # closes the window
     if problem:
@@ -421,6 +440,7 @@ with st.sidebar:
     with st.container(key="panel_bottom"):
         if loaded and get_devices(archived=True)[0] and st.button(
                 "מכשירים שהוסרו", type="tertiary", width="stretch"):
+            choose_to_delete(None)                      # forget a question from last time
             removed_dialog()
         st.button("שיחה חדשה", use_container_width=True, on_click=new_chat)
 show_profile_button()
