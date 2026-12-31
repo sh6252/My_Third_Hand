@@ -670,7 +670,7 @@ with st.sidebar:
     loaded = show_devices()
     with st.container(key="panel_bottom"):
         if loaded and get_devices(archived=True)[0] and st.button(
-                "מכשירים שהוסרו", type="tertiary", width="stretch"):
+                "מכשירים שהוסרו", width="stretch"):
             choose_to_delete(None)                      # forget a question from last time
             removed_dialog()
         st.button("שיחה חדשה", use_container_width=True, on_click=new_chat)
